@@ -104,6 +104,28 @@ module's fetch and failure paths are device-verified; a full
 end-to-end update has not been run yet — step (g) of the guide has
 you watch the first one on serial. See the guide, section (g).
 
+## Provenance
+
+How this kit was made, for the record:
+
+- Every line of kit code comes from AIPI's public Apache 2.0 source
+  tree or was written for this kit. AIPI's release binary was never
+  decompiled, disassembled, or reverse-engineered.
+- The stock firmware was examined only in these ways: (i) hash
+  comparison of its parts against local builds; (ii) reading its
+  embedded version strings — which is how the ESP-IDF v6.1
+  toolchain behind AIPI's build was identified; (iii) pattern
+  scans for secrets, run during this kit's sanitization pass; and
+  (iv) a full-device backup, kept privately as a restore image and
+  never published.
+- The Gemini speech dialect (repair 3 above) is absent from the
+  public tree. It was implemented from the request shape in
+  Google's publicly documented Gemini API and debugged from the
+  device's own logs — not taken from AIPI's build.
+- The default character, Henry, was redrawn from the kit owner's
+  own custom Muse-app avatar, created for his Muse in his own
+  account (owner-confirmed, December 27, 2026).
+
 ## Safety posture
 
 - **Back up the whole device first.** The guide's step (b) is a full
