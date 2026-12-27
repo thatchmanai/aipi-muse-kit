@@ -91,9 +91,12 @@ guide, section (g).
   own setup put them. They are not in this source, not in the built
   image, and not in this repo — a pre-publish sanitization scan over the tree, its
 history, and the built image backs that claim.
-- **Over-the-air updates are verified by the SDK's own engine**
-  (SHA-256 + signature, trial boot with rollback to the previous slot
-  if the new image doesn't check in healthy).
+- **Over-the-air updates are integrity-checked by the SDK's own
+  engine** (SHA-256, plus a trial boot with rollback to the previous
+  slot if the new image doesn't check in healthy). Builds are signed
+  with the SDK's public development key (see License), so the
+  signature proves integrity, not origin — the real protection is
+  that a device only ever fetches updates from your own HTTPS host.
 
 ## The avatar
 
@@ -119,6 +122,10 @@ are offered under the same license. Two exceptions to know about:
 
 Builds are signed with the SDK's committed development signing key,
 as the upstream SDK does by default.
+
+The upstream SDK's own README — including its third-party license
+table (minimp3 CC0, the MIT panel-init sequence, the BSD-2 font) — is
+preserved at `docs/SDK-README.md`.
 
 ## Where to start
 

@@ -1623,26 +1623,47 @@ static void gemini_sink_flush(gemini_sink_t *s)
     if (!s->in_len || s->oom) {
         return;
     }
-    size_t n = resample(&s->rs, s->in, s->in_len, s->out_stage);
-    s->in_len = 0;
-    if (!n) {
-        return;
-    }
-    if (!gemini_sink_grow(s, s->len + n * sizeof(int16_t))) {
-        if (s->cap >= GEMINI_PCM_CAP) {
-            s->truncated = true;   /* at the cap: keep what fits */
-            return;
+    /* Resample in passes whose output always fits out_stage: resample()
+     * emits up to n * MIC_RATE / rate + 2 samples for n inputs, and a
+     * stream declaring a rate below MIC_RATE (the accepted range starts
+     * at 8000) would otherwise write up to twice in[]'s length into a
+     * stage sized for in[] alone. The resampler carries its state
+     * across calls, so splitting a flush into passes is transparent. */
+    size_t consumed = 0;
+    while (consumed < s->in_len) {
+        size_t pass = s->in_len - consumed;
+        if (s->rate > 0) {
+            size_t max_in = (sizeof(s->out_stage) / sizeof(s->out_stage[0]) - 2) *
+                            (size_t)s->rate / MIC_RATE;
+            if (max_in < 1) {
+                max_in = 1;
+            }
+            if (pass > max_in) {
+                pass = max_in;
+            }
         }
-        s->oom = true;
-        return;
+        size_t n = resample(&s->rs, s->in + consumed, pass, s->out_stage);
+        consumed += pass;
+        if (!n) {
+            continue;
+        }
+        if (!gemini_sink_grow(s, s->len + n * sizeof(int16_t))) {
+            if (s->cap >= GEMINI_PCM_CAP) {
+                s->truncated = true;   /* at the cap: keep what fits */
+                break;
+            }
+            s->oom = true;
+            break;
+        }
+        size_t room = (s->cap - s->len) / sizeof(int16_t);
+        if (n > room) {
+            n = room;
+            s->truncated = true;
+        }
+        memcpy(s->buf + s->len, s->out_stage, n * sizeof(int16_t));
+        s->len += n * sizeof(int16_t);
     }
-    size_t room = (s->cap - s->len) / sizeof(int16_t);
-    if (n > room) {
-        n = room;
-        s->truncated = true;
-    }
-    memcpy(s->buf + s->len, s->out_stage, n * sizeof(int16_t));
-    s->len += n * sizeof(int16_t);
+    s->in_len = 0;
 }
 
 static void gemini_sink_pcm(void *ctx, const uint8_t *bytes, size_t len)
@@ -1762,6 +1783,11 @@ static bool step_tts_fetch_gemini(const char *url, const char *key, const char *
             }
         }
         esp_http_client_close(client);
+        if (!rx.done) {
+            /* The stream ended (or errored) before the reply's audio
+             * data closed: what arrived still plays, but say so. */
+            ESP_LOGW(TAG, "TTS: gemini stream ended early; playing what arrived");
+        }
         muse_gemini_wav_finish(&wire.wav, gemini_sink_pcm, &sink);
         gemini_sink_flush(&sink);
         if (sink.oom) {
@@ -1919,7 +1945,12 @@ static bool step_tts_fetch(const char *text, uint8_t **out, size_t *out_len, boo
     if (!url[0]) {
         return false;   /* nothing configured: the text-only fallback keeps the reply */
     }
-    if (strstr(url, "generativelanguage.googleapis.com")) {
+    /* The Gemini key travels in a header, so the Gemini path is chosen
+     * only for Google's exact HTTPS prefix — a URL that merely contains
+     * the host name (another host, a query string, plain http) must
+     * never receive the key. */
+    static const char kGeminiPrefix[] = "https://generativelanguage.googleapis.com/";
+    if (strncmp(url, kGeminiPrefix, sizeof(kGeminiPrefix) - 1) == 0) {
         if (!step_tts_fetch_gemini(url, key, voice, text, out, out_len)) {
             return false;
         }

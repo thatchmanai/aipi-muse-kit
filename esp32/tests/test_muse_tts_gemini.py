@@ -324,6 +324,84 @@ static void no_silence_fade() {
     }
 }
 
+/* (d) A natural pause before the reply's last words: speech, 100 ms of
+ * near-silence, then 150 ms more ordinary speech (moderate peaks, no DC
+ * bias). The pause matches the silence rule, but the segment after it is
+ * speech, not garbage, so the tail clean must NOT truncate — only the
+ * final fade applies and every word survives. */
+static void pause_keeps_final_words() {
+    const int rate = 24000;
+    std::vector<int16_t> samples;
+    for (int i = 0; i < rate / 2; i++) {          /* 500 ms of speech */
+        samples.push_back((i % 240 < 120) ? 10000 : -10000);
+    }
+    for (int i = 0; i < rate / 10; i++) {         /* 100 ms near-silence */
+        samples.push_back(100);
+    }
+    for (int i = 0; i < rate * 15 / 100; i++) {   /* 150 ms final words */
+        samples.push_back((i % 240 < 120) ? 10000 : -10000);
+    }
+    std::vector<uint8_t> pcm = pcm_bytes_of(samples);
+    std::string json = response(pcm);
+    sink_t sink;
+    muse_gemini_rx_t rx;
+    muse_gemini_wav_t wav;
+    extract_wav(json, 255, sink, rx, wav);
+    assert(sink.pcm == pcm);
+
+    std::vector<int16_t> out = samples_of(sink.pcm);
+    int trimmed_ms = -1;
+    size_t kept = muse_gemini_tail_clean(out.data(), out.size(), rate, &trimmed_ms);
+    assert(kept == out.size());                  /* nothing cut */
+    assert(trimmed_ms == 0);
+    size_t fade = (size_t)rate * 25 / 1000;
+    for (size_t i = 0; i + fade < out.size(); i++) {
+        assert(out[i] == samples[i]);            /* final words intact */
+    }
+    assert(out[out.size() - 1] == 0);            /* faded to zero */
+}
+
+/* (e) Loud final words after a pause: speech, 100 ms of near-silence,
+ * then 150 ms of loud speech (square wave at 30000) carrying isolated
+ * full-scale spikes (1 sample in 100 at 32767). Isolated peaks are
+ * speech, not the measured garbage — the clip fraction stays far
+ * under a quarter and the mean is zero — so nothing may be cut. */
+static void loud_final_words_kept() {
+    const int rate = 24000;
+    std::vector<int16_t> samples;
+    for (int i = 0; i < rate / 2; i++) {          /* 500 ms of speech */
+        samples.push_back((i % 240 < 120) ? 10000 : -10000);
+    }
+    for (int i = 0; i < rate / 10; i++) {         /* 100 ms near-silence */
+        samples.push_back(100);
+    }
+    for (int i = 0; i < rate * 15 / 100; i++) {   /* 150 ms loud words */
+        int16_t v = (i % 240 < 120) ? 30000 : -30000;
+        if (i % 100 == 0) {
+            v = 32767;                            /* isolated spike */
+        }
+        samples.push_back(v);
+    }
+    std::vector<uint8_t> pcm = pcm_bytes_of(samples);
+    std::string json = response(pcm);
+    sink_t sink;
+    muse_gemini_rx_t rx;
+    muse_gemini_wav_t wav;
+    extract_wav(json, 4096, sink, rx, wav);
+    assert(sink.pcm == pcm);
+
+    std::vector<int16_t> out = samples_of(sink.pcm);
+    int trimmed_ms = -1;
+    size_t kept = muse_gemini_tail_clean(out.data(), out.size(), rate, &trimmed_ms);
+    assert(kept == out.size());                  /* nothing cut */
+    assert(trimmed_ms == 0);
+    size_t fade = (size_t)rate * 25 / 1000;
+    for (size_t i = 0; i + fade < out.size(); i++) {
+        assert(out[i] == samples[i]);            /* loud words intact */
+    }
+    assert(out[out.size() - 1] == 0);            /* faded to zero */
+}
+
 /* (c) Raw L16 streams that are not WAV must come through the WAV skip
  * byte for byte, exactly as the extractor alone delivered them before. */
 static void raw_parity() {
@@ -381,6 +459,8 @@ int main(int argc, char **argv) {
     case 3: wav_burst(); break;
     case 4: no_silence_fade(); break;
     case 5: raw_parity(); break;
+    case 6: pause_keeps_final_words(); break;
+    case 7: loud_final_words_kept(); break;
     default: return 2;
     }
 }
@@ -421,6 +501,12 @@ int main(int argc, char **argv) {
 
     def test_raw_parity(self):
         self.run_case(5)
+
+    def test_pause_keeps_final_words(self):
+        self.run_case(6)
+
+    def test_loud_final_words_kept(self):
+        self.run_case(7)
 
 
 if __name__ == '__main__':

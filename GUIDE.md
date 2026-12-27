@@ -56,9 +56,11 @@ python3 -m esptool --chip esp32s3 -p <PORT> read_flash 0x0 0x1000000 aipi-backup
 - Restore, if you ever need it, is the same shape in reverse:
   `python3 -m esptool --chip esp32s3 -p <PORT> write_flash 0x0 aipi-backup-<CODE>.bin`.
 - esptool is a Python package (`pip install esptool`) if you don't
-  already have it. Any recent v4.x works; if your esptool is 4.x,
-  the `--before`/`--after` flags in this guide use underscores
-  (`default_reset`, `hard_reset`) — hyphenated forms are rejected.
+  already have it; v4.x and v5.x both work (pip installs v5.x
+  today). The `--before`/`--after` values in this guide use the
+  underscore forms (`default_reset`, `hard_reset`): required on
+  v4.x, where the hyphenated forms are rejected, and accepted on
+  v5.x as deprecated aliases for `default-reset` / `hard-reset`.
 
 ## (c) Clone, point the firmware at YOUR update repo, build
 
@@ -103,7 +105,12 @@ Version hygiene: every build you intend a device to accept must bump
 **both** `esp32/version.txt` and `CONFIG_MUSE_SELF_UPDATE_BASE_VERSION`
 to the same new string. The running firmware compares the manifest's
 version against its own compiled-in base version — if they are equal,
-it does nothing.
+it does nothing. If they disagree (the classic case: you bumped
+`version.txt` but the generated sdkconfig kept the old base version),
+the device never considers itself current: every later check offers
+the update again, and only the OTA engine's own newer-version gate
+stops it re-applying the same image. Keep the two in step and the
+trap never arms.
 
 ## (d) Generate your avatar
 
@@ -143,7 +150,8 @@ Your AIPI is the one that answers **ESP32-S3**, 16 MB flash, with a
 MAC that matches your device code (the code is the MAC's last three
 bytes, e.g. code `A1B2C3` ↔ MAC `…:a1:b2:c3`).
 
-Then flash — this writes **only** the app at `0x20000`:
+Then flash — this writes **only** the app at `0x20000` (run it from
+the `esp32/` directory, where the build left its output):
 
 ```sh
 python3 -m esptool --chip esp32s3 -p <PORT> -b 460800 \
@@ -155,8 +163,27 @@ Rules that keep you safe:
 
 - **Never** `erase_flash`, and never write anything at `0x11000`
   (that's NVS — your token, Wi-Fi, and voice settings).
-- A serial flash boots as the running app directly, so the safety
-  net for this first flash is the step (b) backup, not OTA rollback.
+- A serial flash boots as the running app directly **as long as the
+  boot selector (otadata) still points at `ota_0`** — true for any
+  device that has only ever been USB-flashed, stock included. The
+  safety net for this first flash is the step (b) backup, not OTA
+  rollback.
+- **After the device has taken an OTA update** (step (g)), otadata
+  may point at `ota_1` instead, and the bootloader will keep booting
+  that slot no matter what you write at `0x20000` — a USB flash
+  would look like it changed nothing. To point the selector back at
+  `ota_0`, also write the build's initial otadata image:
+
+  ```sh
+  python3 -m esptool --chip esp32s3 -p <PORT> -b 460800 \
+    --before default_reset --after hard_reset \
+    write_flash 0x1D000 build-muse-aipi/ota_data_initial.bin
+  ```
+
+  That resets only the boot selection; NVS at `0x11000` is a
+  different partition and is not touched. (Both offsets are this
+  kit's partition table — `esp32/partitions_muse.csv`. If you
+  changed the partition table, take the otadata offset from yours.)
 - If the flash goes wrong, the device is not bricked — the ROM
   bootloader always answers esptool. Reflash the backup at `0x0`,
   or AIPI's stock app at `0x20000`.
@@ -165,7 +192,9 @@ Rules that keep you safe:
 
 1. **Health.** Ask your Muse to run the gadget's `device.health`
    command. Expect: overall ok, no warnings, and the version string
-   you built (e.g. `1.0.4-h.8` or your own version).
+   you built (e.g. `1.0.4-h.8` or your own version; a locally built
+   image's reported string can carry a git-describe suffix after it
+   — that is the same build, not a mismatch).
 2. **Face.** The resting and talking animation should be your
    Muse's avatar, not the stock character.
 3. **Talk test — with a text reply.** Press to talk and ask
@@ -279,7 +308,9 @@ No restart is needed; changes take effect on the next reply.
 
 - **Gemini.** Set the URL to the generateContent endpoint
   (`https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent`)
-  with your Google AI Studio key and a Gemini voice name. This base
+  with your Google AI Studio key and a Gemini voice name. The host
+  name is matched exactly as written, lowercase — a URL that differs
+  in case or scheme is treated as an OpenAI-shape endpoint instead. This base
   speaks the Gemini dialect automatically when the URL points at
   Google: key in an `x-goog-api-key` header, Google's request body,
   streamed decoding of the returned audio. The tail-garbage trim

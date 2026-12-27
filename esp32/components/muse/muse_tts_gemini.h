@@ -400,8 +400,11 @@ static inline void muse_gemini_wav_finish(muse_gemini_wav_t *w, muse_gemini_pcm_
  *   - scan the final 600 ms for the last near-silence run (at least 40 ms
  *     where every |sample| stays below 800; the garbage's own zero run is
  *     ~30 ms, under the bar) that is followed by more than 20 ms of audio;
- *     if one exists, truncate at the run's start + 30 ms and fade the new
- *     end out over 15 ms;
+ *     if one exists AND the audio after it looks like the measured
+ *     garbage (sustained clipping at the rails, or a strong DC bias —
+ *     a natural pause before a reply's last words has neither, and
+ *     must never be cut), truncate at the run's start + 30 ms and fade the new end
+ *     out over 15 ms;
  *   - otherwise fade the last 25 ms to zero, which only guards against an
  *     abrupt-cut click and removes nothing.
  *
@@ -416,6 +419,8 @@ static inline void muse_gemini_wav_finish(muse_gemini_wav_t *w, muse_gemini_pcm_
 #define MUSE_GEMINI_TAIL_TRIM_FADE_MS 15
 #define MUSE_GEMINI_TAIL_FADE_MS 25
 #define MUSE_GEMINI_TAIL_THRESHOLD 800
+#define MUSE_GEMINI_TAIL_CLIP_LEVEL 32000    /* |sample| at/above this counts as clipped */
+#define MUSE_GEMINI_TAIL_GARBAGE_DC 4000      /* |mean| past this: DC-biased garbage */
 
 static inline void muse_gemini_fade_out(int16_t *pcm, size_t samples, size_t fade)
 {
@@ -479,7 +484,32 @@ static inline size_t muse_gemini_tail_clean(int16_t *pcm, size_t samples, int ra
                pcm[run_end] > -MUSE_GEMINI_TAIL_THRESHOLD) {
             run_end++;
         }
-        if (samples - run_end > (size_t)rate * MUSE_GEMINI_TAIL_AFTER_MS / 1000) {
+        /* The segment after the silence must look like the measured
+         * garbage before anything is cut: at least a quarter of its
+         * samples clipped at the rails, or a strong DC bias. A natural
+         * pause before a reply's last words is followed by ordinary
+         * speech — even loud speech, whose near-full-scale samples
+         * are isolated peaks, not a sustained clip — so the reply is
+         * then only faded, never truncated. */
+        bool garbage = false;
+        if (samples > run_end) {
+            size_t clipped = 0;
+            int64_t sum = 0;
+            for (size_t i = run_end; i < samples; i++) {
+                int v = pcm[i];
+                int a = v < 0 ? -v : v;
+                if (a >= MUSE_GEMINI_TAIL_CLIP_LEVEL) {
+                    clipped++;
+                }
+                sum += v;
+            }
+            int64_t mean = sum / (int64_t)(samples - run_end);
+            garbage = clipped * 4 >= samples - run_end ||
+                      mean >= MUSE_GEMINI_TAIL_GARBAGE_DC ||
+                      mean <= -MUSE_GEMINI_TAIL_GARBAGE_DC;
+        }
+        if (garbage &&
+            samples - run_end > (size_t)rate * MUSE_GEMINI_TAIL_AFTER_MS / 1000) {
             size_t keep = last_run + (size_t)rate * MUSE_GEMINI_TAIL_KEEP_MS / 1000;
             if (keep < samples) {
                 if (trimmed_ms) {
