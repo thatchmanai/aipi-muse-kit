@@ -74,5 +74,15 @@ CONFIG_GADGET_SDK_TOKEN=""
 # QR code on the Offline/Error screen (FIRMWARE_CONTRACT.md §4).
 CONFIG_LV_USE_QRCODE=y
 
+# h.4: free internal RAM so the 8 KB muse_vm task can be created at
+# chat-connect time. h.3d's DIAG capture showed the largest free
+# internal block at 7680 bytes, so xTaskCreate(muse_vm, 8192) -> -1
+# and resolve_vm() failed instantly ("Can't reach Muse's server").
+# mbedTLS handshake/record buffers already live in PSRAM via
+# sdkconfig.defaults; re-asserted here so this profile states it.
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+# Small mallocs stop eating internal RAM (sdkconfig.muse set 4096).
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
+
 # AIPI replies are Chinese: captions and replies draw CJK from Unifont.
 CONFIG_MUSE_CJK_FONT=y
