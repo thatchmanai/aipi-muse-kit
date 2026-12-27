@@ -148,12 +148,239 @@ static void edge_cases() {
     assert(r3.found && r3.rate == 0 && s3.pcm == pcm);
 }
 
+/* ---- h.8: the WAV wrapper skip and the tail clean ---- */
+
+struct wire_t {
+    muse_gemini_wav_t wav;
+    sink_t *sink;
+};
+
+static void wire_collect(void *ctx, const uint8_t *bytes, size_t len) {
+    wire_t *w = (wire_t *)ctx;
+    muse_gemini_wav_feed(&w->wav, bytes, len, collect, w->sink);
+}
+
+static void extract_wav(const std::string &json, size_t chunk, sink_t &sink,
+                        muse_gemini_rx_t &rx, muse_gemini_wav_t &wav) {
+    muse_gemini_rx_init(&rx);
+    wire_t wire;
+    muse_gemini_wav_init(&wire.wav);
+    wire.sink = &sink;
+    for (size_t i = 0; i < json.size(); i += chunk) {
+        size_t n = json.size() - i < chunk ? json.size() - i : chunk;
+        muse_gemini_rx_feed(&rx, (const uint8_t *)json.data() + i, n, wire_collect, &wire);
+    }
+    muse_gemini_wav_finish(&wire.wav, collect, &sink);
+    wav = wire.wav;
+}
+
+static std::string response_mime(const std::vector<uint8_t> &payload, const char *mime) {
+    std::string json = "{\"candidates\":[{\"content\":{\"parts\":[{\"inlineData\":{"
+                       "\"mimeType\":\"";
+    json += mime;
+    json += "\",\"data\":\"";
+    json += b64(payload);
+    json += "\"}}],\"role\":\"model\"},\"finishReason\":\"STOP\"}],\"usageMetadata\":{}}";
+    return json;
+}
+
+static void put_tag(std::vector<uint8_t> &v, const char *t) {
+    for (int i = 0; i < 4; i++) v.push_back((uint8_t)t[i]);
+}
+
+static void put_u32le(std::vector<uint8_t> &v, uint32_t x) {
+    for (int i = 0; i < 4; i++) v.push_back((uint8_t)(x >> (8 * i)));
+}
+
+static void put_u16le(std::vector<uint8_t> &v, uint16_t x) {
+    v.push_back((uint8_t)x);
+    v.push_back((uint8_t)(x >> 8));
+}
+
+/* A RIFF/WAVE wrapper like Google's: fmt chunk, an odd-sized LIST chunk
+ * (with its pad byte), then the data chunk. */
+static std::vector<uint8_t> make_wav(const std::vector<uint8_t> &pcm) {
+    std::vector<uint8_t> w;
+    put_tag(w, "RIFF");
+    put_u32le(w, (uint32_t)(4 + (8 + 16) + (8 + 5 + 1) + (8 + pcm.size())));
+    put_tag(w, "WAVE");
+    put_tag(w, "fmt ");
+    put_u32le(w, 16);
+    put_u16le(w, 1);        /* PCM */
+    put_u16le(w, 1);        /* mono */
+    put_u32le(w, 24000);
+    put_u32le(w, 48000);
+    put_u16le(w, 2);
+    put_u16le(w, 16);
+    put_tag(w, "LIST");
+    put_u32le(w, 5);
+    for (int i = 0; i < 5; i++) w.push_back((uint8_t)'x');
+    w.push_back(0);         /* pad to even */
+    put_tag(w, "data");
+    put_u32le(w, (uint32_t)pcm.size());
+    w.insert(w.end(), pcm.begin(), pcm.end());
+    return w;
+}
+
+static std::vector<uint8_t> pcm_bytes_of(const std::vector<int16_t> &samples) {
+    std::vector<uint8_t> b;
+    for (int16_t s : samples) {
+        b.push_back((uint8_t)(s & 0xff));
+        b.push_back((uint8_t)((s >> 8) & 0xff));
+    }
+    return b;
+}
+
+static std::vector<int16_t> samples_of(const std::vector<uint8_t> &b) {
+    std::vector<int16_t> s;
+    for (size_t i = 0; i + 1 < b.size(); i += 2) {
+        s.push_back((int16_t)(b[i] | (b[i + 1] << 8)));
+    }
+    return s;
+}
+
+/* (a) A WAV-wrapped payload shaped like the live Google responses: speech,
+ * 200 ms of near-silence, then a 170 ms full-scale burst with a 30 ms zero
+ * run inside it. The wrapper must vanish, the speech must survive, and the
+ * tail clean must cut the burst at the silence. */
+static void wav_burst() {
+    const int rate = 24000;
+    std::vector<int16_t> samples;
+    for (int i = 0; i < rate / 2; i++) {          /* 500 ms of speech */
+        samples.push_back((i % 240 < 120) ? 10000 : -10000);
+    }
+    for (int i = 0; i < rate / 5; i++) {          /* 200 ms near-silence */
+        samples.push_back(100);
+    }
+    for (int i = 0; i < rate * 17 / 100; i++) {   /* 170 ms burst */
+        if (i >= rate * 7 / 100 && i < rate / 10) {
+            samples.push_back(0);                 /* its 30 ms zero run */
+        } else {
+            samples.push_back((i % 4 == 0) ? -32768 : 32767);
+        }
+    }
+    std::vector<uint8_t> pcm = pcm_bytes_of(samples);
+    std::string json = response_mime(make_wav(pcm), "audio/wav");
+    const size_t chunks[] = {1, 255, 4096, json.size()};
+    for (size_t chunk : chunks) {
+        sink_t sink;
+        muse_gemini_rx_t rx;
+        muse_gemini_wav_t wav;
+        extract_wav(json, chunk, sink, rx, wav);
+        assert(rx.found && rx.done);
+        assert(rx.rate == 0);            /* audio/wav carries no rate= */
+        assert(wav.out_bytes == pcm.size());
+        assert(sink.pcm == pcm);         /* wrapper gone, PCM byte-exact */
+
+        std::vector<int16_t> out = samples_of(sink.pcm);
+        int trimmed_ms = -1;
+        size_t kept = muse_gemini_tail_clean(out.data(), out.size(), rate, &trimmed_ms);
+        /* Cut at silence start + 30 ms: removes 170 ms of silence + burst. */
+        assert(kept == (size_t)(rate / 2 + rate * 30 / 1000));
+        assert(trimmed_ms == 340);
+        for (size_t i = 0; i < (size_t)rate / 2; i++) {
+            assert(out[i] == samples[i]);            /* speech intact */
+        }
+        int peak = 0;
+        for (size_t i = 0; i < kept; i++) {
+            int v = out[i] < 0 ? -out[i] : out[i];
+            if (v > peak) peak = v;
+        }
+        assert(peak == 10000);                       /* burst gone */
+        assert(out[kept - 1] == 0);                  /* faded to zero */
+    }
+}
+
+/* (b) Speech that runs loud to the very end: no silence run qualifies, so
+ * the tail clean must change nothing but the final 25 ms fade. */
+static void no_silence_fade() {
+    const int rate = 24000;
+    std::vector<int16_t> samples;
+    for (int i = 0; i < rate / 2; i++) {
+        samples.push_back((i % 240 < 120) ? 10000 : -10000);
+    }
+    std::vector<uint8_t> pcm = pcm_bytes_of(samples);
+    std::string json = response(pcm);   /* the raw L16 shape */
+    sink_t sink;
+    muse_gemini_rx_t rx;
+    muse_gemini_wav_t wav;
+    extract_wav(json, 7, sink, rx, wav);
+    assert(sink.pcm == pcm);
+
+    std::vector<int16_t> out = samples_of(sink.pcm);
+    int trimmed_ms = -1;
+    size_t kept = muse_gemini_tail_clean(out.data(), out.size(), rate, &trimmed_ms);
+    assert(kept == out.size());
+    assert(trimmed_ms == 0);
+    size_t fade = (size_t)rate * 25 / 1000;
+    assert(out[out.size() - fade] == samples[samples.size() - fade]);   /* ramp starts at 1.0 */
+    assert(out[out.size() - 1] == 0);
+    int mid = (int)samples[samples.size() - fade / 2];
+    int got = out[out.size() - fade / 2];
+    int want = mid * (int)(fade - 1 - fade / 2) / (int)(fade - 1);
+    assert(got - want >= -2 && got - want <= 2);
+    for (size_t i = 0; i + fade < out.size(); i++) {
+        assert(out[i] == samples[i]);              /* everything else untouched */
+    }
+}
+
+/* (c) Raw L16 streams that are not WAV must come through the WAV skip
+ * byte for byte, exactly as the extractor alone delivered them before. */
+static void raw_parity() {
+    /* Starts "RIF" but is not "RIFF". */
+    std::vector<uint8_t> pcm;
+    for (int i = 0; i < 10000; i++) pcm.push_back((uint8_t)(i * 37 + 11));
+    pcm[0] = 'R'; pcm[1] = 'I'; pcm[2] = 'F'; pcm[3] = 'X';
+    sink_t sink;
+    muse_gemini_rx_t rx;
+    muse_gemini_wav_t wav;
+    extract_wav(response(pcm), 13, sink, rx, wav);
+    assert(sink.pcm == pcm);
+    assert(wav.out_bytes == pcm.size());
+
+    /* "RIFF" but no "WAVE": the probe must hand its bytes back. */
+    pcm[3] = 'F';
+    pcm[8] = 'X'; pcm[9] = 'X'; pcm[10] = 'X'; pcm[11] = 'X';
+    sink_t s2;
+    muse_gemini_rx_t r2;
+    muse_gemini_wav_t w2;
+    extract_wav(response(pcm), 13, s2, r2, w2);
+    assert(s2.pcm == pcm);
+
+    /* A stream shorter than the probe: finish() hands the bytes on. */
+    std::vector<uint8_t> tiny = {9, 8, 7, 6, 5};
+    sink_t s3;
+    muse_gemini_rx_t r3;
+    muse_gemini_wav_t w3;
+    extract_wav(response(tiny), 2, s3, r3, w3);
+    assert(s3.pcm == tiny);
+
+    /* A WAV whose data chunk comes first: still stripped. */
+    std::vector<uint8_t> inner;
+    for (int i = 0; i < 5000; i++) inner.push_back((uint8_t)(i * 91 + 3));
+    std::vector<uint8_t> w;
+    put_tag(w, "RIFF");
+    put_u32le(w, (uint32_t)(4 + 8 + inner.size()));
+    put_tag(w, "WAVE");
+    put_tag(w, "data");
+    put_u32le(w, (uint32_t)inner.size());
+    w.insert(w.end(), inner.begin(), inner.end());
+    sink_t s4;
+    muse_gemini_rx_t r4;
+    muse_gemini_wav_t w4;
+    extract_wav(response_mime(w, "audio/wav"), 31, s4, r4, w4);
+    assert(s4.pcm == inner);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     switch (atoi(argv[1])) {
     case 0: body_shape(); break;
     case 1: round_trip(); break;
     case 2: edge_cases(); break;
+    case 3: wav_burst(); break;
+    case 4: no_silence_fade(); break;
+    case 5: raw_parity(); break;
     default: return 2;
     }
 }
@@ -185,6 +412,15 @@ int main(int argc, char **argv) {
 
     def test_edge_cases(self):
         self.run_case(2)
+
+    def test_wav_burst(self):
+        self.run_case(3)
+
+    def test_no_silence_fade(self):
+        self.run_case(4)
+
+    def test_raw_parity(self):
+        self.run_case(5)
 
 
 if __name__ == '__main__':

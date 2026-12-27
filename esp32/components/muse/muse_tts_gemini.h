@@ -28,6 +28,14 @@
  *   {"candidates":[{"content":{"parts":[{"inlineData":{
  *       "mimeType":"audio/L16;codec=pcm;rate=24000","data":"<base64>"}}]}}]}
  *
+ * Google also wraps the audio as a WAV file (mimeType "audio/wav", no
+ * rate=; the payload is RIFF/fmt/data chunks around the same 24 kHz PCM).
+ * The WAV skip below strips that wrapper from the decoded stream, and the
+ * tail clean repairs the end of the speech: measured live responses carry
+ * ~170 ms of full-scale digital garbage after the speech has decayed to
+ * near-silence, which the gadget would otherwise play as a burst of
+ * static at the end of every reply.
+ *
  * That document runs to megabytes for a long reply, most of it the base64
  * string, so the extractor below is a byte-at-a-time state machine: it finds
  * the "data" field in the stream and base64-decodes it as it passes, handing
@@ -235,6 +243,255 @@ static inline void muse_gemini_rx_feed(muse_gemini_rx_t *rx, const uint8_t *chun
         muse_gemini_rx_byte(rx, chunk[i], cb, ctx);
     }
     muse_gemini_rx_flush(rx, cb, ctx);
+}
+
+/* ---- WAV wrapper skip ----
+ *
+ * A byte-at-a-time filter that sits between the extractor and the caller's
+ * PCM sink. It probes the first 12 decoded bytes: if they are a RIFF/WAVE
+ * header it parses the chunk directory (id + little-endian size, payloads
+ * padded to even sizes) and drops everything through the data chunk's
+ * header, so only the data chunk's PCM reaches the sink. If the stream is
+ * not WAV it is passed through byte for byte, exactly as decoded. Only the
+ * probe and one field of state are kept; the payload is never buffered.
+ */
+
+enum muse_gemini_wav_state {
+    MUSE_GEMINI_WAV_PROBE = 0,   /* collecting the 12-byte RIFF/WAVE probe */
+    MUSE_GEMINI_WAV_ID,          /* collecting a chunk id */
+    MUSE_GEMINI_WAV_SIZE,        /* collecting a chunk size */
+    MUSE_GEMINI_WAV_SKIP,        /* dropping a chunk's payload */
+    MUSE_GEMINI_WAV_DATA,        /* passing the data chunk's PCM through */
+    MUSE_GEMINI_WAV_PASS,        /* not WAV: passing everything through */
+    MUSE_GEMINI_WAV_DROP,        /* data chunk done: dropping any trailer */
+};
+
+typedef struct {
+    uint8_t state;
+    uint8_t head[12];      /* the RIFF/WAVE probe bytes */
+    size_t head_len;
+    uint8_t field[4];      /* the chunk id being collected */
+    size_t field_len;
+    uint32_t chunk_size;   /* the chunk size being assembled */
+    uint32_t left;         /* payload bytes left to skip, or data bytes left */
+    uint8_t out[256];      /* PCM bytes waiting for the callback */
+    size_t out_len;
+    size_t in_bytes;       /* decoded bytes fed in */
+    size_t out_bytes;      /* PCM bytes handed to the callback */
+} muse_gemini_wav_t;
+
+static inline void muse_gemini_wav_init(muse_gemini_wav_t *w)
+{
+    memset(w, 0, sizeof(*w));
+    w->state = MUSE_GEMINI_WAV_PROBE;
+}
+
+static inline void muse_gemini_wav_flush(muse_gemini_wav_t *w, muse_gemini_pcm_fn cb, void *ctx)
+{
+    if (w->out_len) {
+        cb(ctx, w->out, w->out_len);
+        w->out_bytes += w->out_len;
+        w->out_len = 0;
+    }
+}
+
+static inline void muse_gemini_wav_emit(muse_gemini_wav_t *w, uint8_t c, muse_gemini_pcm_fn cb,
+                                        void *ctx)
+{
+    w->out[w->out_len++] = c;
+    if (w->out_len == sizeof(w->out)) {
+        muse_gemini_wav_flush(w, cb, ctx);
+    }
+}
+
+static inline void muse_gemini_wav_byte(muse_gemini_wav_t *w, uint8_t c, muse_gemini_pcm_fn cb,
+                                        void *ctx)
+{
+    switch (w->state) {
+    case MUSE_GEMINI_WAV_PROBE:
+        w->head[w->head_len++] = c;
+        if (w->head_len < sizeof(w->head)) {
+            break;
+        }
+        if (!memcmp(w->head, "RIFF", 4) && !memcmp(w->head + 8, "WAVE", 4)) {
+            w->state = MUSE_GEMINI_WAV_ID;
+            w->field_len = 0;
+        } else {
+            for (size_t i = 0; i < w->head_len; i++) {
+                muse_gemini_wav_emit(w, w->head[i], cb, ctx);
+            }
+            w->state = MUSE_GEMINI_WAV_PASS;
+        }
+        break;
+    case MUSE_GEMINI_WAV_ID:
+        w->field[w->field_len++] = c;
+        if (w->field_len == sizeof(w->field)) {
+            w->state = MUSE_GEMINI_WAV_SIZE;
+            w->field_len = 0;
+            w->chunk_size = 0;
+        }
+        break;
+    case MUSE_GEMINI_WAV_SIZE:
+        w->chunk_size |= (uint32_t)c << (8 * w->field_len);
+        if (++w->field_len == sizeof(w->field)) {
+            w->field_len = 0;
+            if (!memcmp(w->field, "data", 4)) {
+                w->left = w->chunk_size;
+                w->state = w->left ? MUSE_GEMINI_WAV_DATA : MUSE_GEMINI_WAV_DROP;
+            } else {
+                /* Chunk payloads are padded to an even size. */
+                w->left = w->chunk_size + (w->chunk_size & 1);
+                w->state = w->left ? MUSE_GEMINI_WAV_SKIP : MUSE_GEMINI_WAV_ID;
+            }
+        }
+        break;
+    case MUSE_GEMINI_WAV_SKIP:
+        if (!--w->left) {
+            w->state = MUSE_GEMINI_WAV_ID;
+        }
+        break;
+    case MUSE_GEMINI_WAV_DATA:
+        muse_gemini_wav_emit(w, c, cb, ctx);
+        if (!--w->left) {
+            w->state = MUSE_GEMINI_WAV_DROP;
+        }
+        break;
+    case MUSE_GEMINI_WAV_PASS:
+        muse_gemini_wav_emit(w, c, cb, ctx);
+        break;
+    default:   /* MUSE_GEMINI_WAV_DROP */
+        break;
+    }
+}
+
+/* Feed one chunk of decoded bytes. */
+static inline void muse_gemini_wav_feed(muse_gemini_wav_t *w, const uint8_t *chunk, size_t len,
+                                        muse_gemini_pcm_fn cb, void *ctx)
+{
+    for (size_t i = 0; i < len; i++) {
+        w->in_bytes++;
+        muse_gemini_wav_byte(w, chunk[i], cb, ctx);
+    }
+    muse_gemini_wav_flush(w, cb, ctx);
+}
+
+/* The decoded stream has ended. A probe that never filled means a stream
+ * shorter than a WAV header: hand its bytes on untouched, as decoded. */
+static inline void muse_gemini_wav_finish(muse_gemini_wav_t *w, muse_gemini_pcm_fn cb, void *ctx)
+{
+    if (w->state == MUSE_GEMINI_WAV_PROBE) {
+        for (size_t i = 0; i < w->head_len; i++) {
+            muse_gemini_wav_emit(w, w->head[i], cb, ctx);
+        }
+        w->head_len = 0;
+        w->state = MUSE_GEMINI_WAV_PASS;
+    }
+    muse_gemini_wav_flush(w, cb, ctx);
+}
+
+/* ---- Tail clean ----
+ *
+ * Google's speech payload does not end cleanly: on live responses the
+ * speech decays to near-silence about 210 ms before the end, and the last
+ * ~170 ms is full-scale digital garbage (clipped peaks, a strong DC bias,
+ * one short run of zeros inside it). Played as-is it is a burst of static
+ * after every reply. Applied to the completed resampled buffer:
+ *
+ *   - scan the final 600 ms for the last near-silence run (at least 40 ms
+ *     where every |sample| stays below 800; the garbage's own zero run is
+ *     ~30 ms, under the bar) that is followed by more than 20 ms of audio;
+ *     if one exists, truncate at the run's start + 30 ms and fade the new
+ *     end out over 15 ms;
+ *   - otherwise fade the last 25 ms to zero, which only guards against an
+ *     abrupt-cut click and removes nothing.
+ *
+ * Returns the sample count to keep; *trimmed_ms (if given) receives how
+ * much was cut, 0 when only the fade was applied.
+ */
+
+#define MUSE_GEMINI_TAIL_WINDOW_MS 600
+#define MUSE_GEMINI_TAIL_SILENCE_MS 40
+#define MUSE_GEMINI_TAIL_KEEP_MS 30
+#define MUSE_GEMINI_TAIL_AFTER_MS 20
+#define MUSE_GEMINI_TAIL_TRIM_FADE_MS 15
+#define MUSE_GEMINI_TAIL_FADE_MS 25
+#define MUSE_GEMINI_TAIL_THRESHOLD 800
+
+static inline void muse_gemini_fade_out(int16_t *pcm, size_t samples, size_t fade)
+{
+    if (!samples) {
+        return;
+    }
+    if (fade > samples) {
+        fade = samples;
+    }
+    if (fade < 2) {
+        pcm[samples - 1] = 0;
+        return;
+    }
+    for (size_t i = 0; i < fade; i++) {
+        size_t idx = samples - fade + i;
+        pcm[idx] = (int16_t)(pcm[idx] * (int32_t)(fade - 1 - i) / (int32_t)(fade - 1));
+    }
+}
+
+static inline size_t muse_gemini_tail_clean(int16_t *pcm, size_t samples, int rate,
+                                            int *trimmed_ms)
+{
+    if (trimmed_ms) {
+        *trimmed_ms = 0;
+    }
+    if (!pcm || !samples || rate <= 0) {
+        return samples;
+    }
+    size_t window = (size_t)rate * MUSE_GEMINI_TAIL_WINDOW_MS / 1000;
+    if (window > samples) {
+        window = samples;
+    }
+    size_t min_run = (size_t)rate * MUSE_GEMINI_TAIL_SILENCE_MS / 1000;
+    size_t start = samples - window;
+    bool in_run = false;
+    size_t run_start = 0;
+    bool have_run = false;
+    size_t last_run = 0;
+    for (size_t i = start; i < samples; i++) {
+        bool quiet = pcm[i] < MUSE_GEMINI_TAIL_THRESHOLD && pcm[i] > -MUSE_GEMINI_TAIL_THRESHOLD;
+        if (quiet) {
+            if (!in_run) {
+                in_run = true;
+                run_start = i;
+            }
+        } else {
+            if (in_run && i - run_start >= min_run) {
+                have_run = true;
+                last_run = run_start;
+            }
+            in_run = false;
+        }
+    }
+    if (in_run && samples - run_start >= min_run) {
+        have_run = true;
+        last_run = run_start;
+    }
+    if (have_run) {
+        size_t run_end = last_run;
+        while (run_end < samples && pcm[run_end] < MUSE_GEMINI_TAIL_THRESHOLD &&
+               pcm[run_end] > -MUSE_GEMINI_TAIL_THRESHOLD) {
+            run_end++;
+        }
+        if (samples - run_end > (size_t)rate * MUSE_GEMINI_TAIL_AFTER_MS / 1000) {
+            size_t keep = last_run + (size_t)rate * MUSE_GEMINI_TAIL_KEEP_MS / 1000;
+            if (keep < samples) {
+                if (trimmed_ms) {
+                    *trimmed_ms = (int)((samples - keep) * 1000 / (size_t)rate);
+                }
+                muse_gemini_fade_out(pcm, keep, (size_t)rate * MUSE_GEMINI_TAIL_TRIM_FADE_MS / 1000);
+                return keep;
+            }
+        }
+    }
+    muse_gemini_fade_out(pcm, samples, (size_t)rate * MUSE_GEMINI_TAIL_FADE_MS / 1000);
+    return samples;
 }
 
 #ifdef __cplusplus

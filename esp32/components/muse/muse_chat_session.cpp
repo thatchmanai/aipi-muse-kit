@@ -1566,6 +1566,12 @@ static void step_tts_field(const char *key, const char *fallback, char *out, siz
  * past, the sink here resamples it to MIC_RATE as it arrives, and only the
  * resampled speech is kept (in PSRAM, capped). Any failure falls back to
  * showing the text, like every other TTS failure.
+ *
+ * Two payload repairs ride along (both in muse_tts_gemini.h): Google may
+ * wrap the audio as a WAV file, whose header the WAV skip strips before
+ * the sink sees a byte, and the payload's last ~170 ms is full-scale
+ * garbage after the speech has ended, which the tail clean trims from
+ * the finished buffer so a reply does not end in a burst of static.
  */
 
 #define GEMINI_TTS_RATE 24000   /* what Gemini returns unless the mimeType says otherwise */
@@ -1668,6 +1674,20 @@ static void gemini_sink_pcm(void *ctx, const uint8_t *bytes, size_t len)
     }
 }
 
+/* The extractor hands decoded bytes to the WAV skip in muse_tts_gemini.h,
+ * which hands true PCM on to the sink: a WAV header fed to the sink would
+ * pair up as ~1 ms of junk samples at the start of the reply. */
+struct gemini_wire_t {
+    muse_gemini_wav_t wav;
+    gemini_sink_t *sink;
+};
+
+static void gemini_wire_pcm(void *ctx, const uint8_t *bytes, size_t len)
+{
+    gemini_wire_t *w = (gemini_wire_t *)ctx;
+    muse_gemini_wav_feed(&w->wav, bytes, len, gemini_sink_pcm, w->sink);
+}
+
 static bool step_tts_fetch_gemini(const char *url, const char *key, const char *voice,
                                   const char *text, uint8_t **out, size_t *out_len)
 {
@@ -1728,17 +1748,21 @@ static bool step_tts_fetch_gemini(const char *url, const char *key, const char *
         muse_gemini_rx_t rx;
         muse_gemini_rx_init(&rx);
         sink.rx = &rx;
+        gemini_wire_t wire;
+        muse_gemini_wav_init(&wire.wav);
+        wire.sink = &sink;
         for (;;) {
             int n = esp_http_client_read(client, (char *)chunk, 8192);
             if (n <= 0) {
                 break;
             }
-            muse_gemini_rx_feed(&rx, chunk, (size_t)n, gemini_sink_pcm, &sink);
+            muse_gemini_rx_feed(&rx, chunk, (size_t)n, gemini_wire_pcm, &wire);
             if (rx.done || sink.oom) {
                 break;
             }
         }
         esp_http_client_close(client);
+        muse_gemini_wav_finish(&wire.wav, gemini_sink_pcm, &sink);
         gemini_sink_flush(&sink);
         if (sink.oom) {
             ESP_LOGW(TAG, "TTS: no memory for gemini speech");
@@ -1755,9 +1779,20 @@ static bool step_tts_fetch_gemini(const char *url, const char *key, const char *
         if (sink.truncated) {
             ESP_LOGW(TAG, "TTS: gemini speech truncated at %u bytes", (unsigned)sink.len);
         }
+        /* Cut the garbage tail Google appends after the speech (see
+         * muse_tts_gemini.h) before the buffer is parked for playback. */
+        int trimmed_ms = 0;
+        size_t kept = muse_gemini_tail_clean((int16_t *)sink.buf, sink.len / sizeof(int16_t),
+                                             MIC_RATE, &trimmed_ms);
+        sink.len = kept * sizeof(int16_t);
+        if (trimmed_ms) {
+            ESP_LOGI(TAG, "TTS: gemini tail trimmed %d ms", trimmed_ms);
+        } else {
+            ESP_LOGI(TAG, "TTS: gemini tail faded");
+        }
         mark(M_TTS);
         ESP_LOGI(TAG, "TTS: gemini %u bytes PCM at %d Hz -> %u samples at %d Hz (%.1f s)",
-                 (unsigned)rx.pcm_bytes, sink.rate, (unsigned)(sink.len / sizeof(int16_t)),
+                 (unsigned)wire.wav.out_bytes, sink.rate, (unsigned)(sink.len / sizeof(int16_t)),
                  MIC_RATE, (double)sink.len / sizeof(int16_t) / MIC_RATE);
         *out = sink.buf;
         *out_len = sink.len;

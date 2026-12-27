@@ -102,7 +102,7 @@ menu "ESP32 Device SDK"
 
     config MUSE_SELF_UPDATE_BASE_VERSION
         string "Custom-build version this build carries (self-update)"
-        default "1.0.4-h.6"
+        default "1.0.4-h.8"
         help
             The version of this custom build line. The self-update task
             compares the manifest's version against this string —
