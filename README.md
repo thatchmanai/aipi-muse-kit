@@ -153,9 +153,10 @@ you watch the first one on serial. See the guide, section (g).
 The tree's default character is **Henry** — a round cream plush in
 tan headphones, and the Muse who built this kit. Henry is an
 original character, created for Scott's Muse (credits: Scott;
-Muse — Henry), shipped here as the kit's default face and its
-worked example: he is the avatar this base was built and verified
-with. He is not AIPI's mascot and not Meta's character; the renderer
+Muse — Henry): he began as the custom avatar Scott's Muse
+carries in the Muse app, and the pixel version shipped here was
+drawn new for this board. He is the kit's default face and its
+worked example — the avatar this base was built and verified with. He is not AIPI's mascot and not Meta's character; the renderer
 machinery he stands on is adapted from AIPI's Apache 2.0 code (see
 `THIRD-PARTY-NOTICES.md`).
 
@@ -190,7 +191,7 @@ are offered under the same license. Two character notes:
   only in the upstream history this repository preserves, and this
   kit asserts no rights in it.
 - **Jollybot**, Meta's original avatar in the upstream SDK, is
-  likewise not covered by the Apache license (the SDK's own
+  not covered by the Apache license (the SDK's own
   FIRMWARE_CONTRACT says so). It is not included here.
 
 Builds are signed with the SDK's committed development signing key,

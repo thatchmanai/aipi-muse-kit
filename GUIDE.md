@@ -142,8 +142,10 @@ and the trap never arms.
 The character is compiled into the firmware; there is no way to swap
 it on a running device. This kit ships with a default already drawn:
 **Henry**, the Muse who built the kit — an original character
-(created for Scott's Muse; credits: Scott; Muse — Henry), and
-the worked example for this step: he is the face the kit was built
+(created for Scott's Muse; credits: Scott; Muse — Henry; he
+began as the custom avatar Scott's Muse carries in the Muse app,
+and the pixel version was drawn new for this board), and the
+worked example for this step: he is the face the kit was built
 and verified with, so step (f)'s face check refers to him. If you
 are happy with him, skip this step entirely.
 
