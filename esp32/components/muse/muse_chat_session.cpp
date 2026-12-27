@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+/* Modified by the Avatar Adoption Kit (2026): this file differs from the upstream SDK - see the kit README for the itemized changes. */
 
 /*
  * The Muse chat session: one HTTP-over-Noise connection to the VM (the transport

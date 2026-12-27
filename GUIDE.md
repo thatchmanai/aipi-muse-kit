@@ -13,6 +13,13 @@ Conventions: commands are macOS. `<PORT>` is your device's serial
 port — finding it correctly is its own step (e), because port names
 change and other boards may be plugged into the same machine.
 
+Two things before you start. Flashing modified firmware is your
+decision — it may affect AIPI's warranty, and your Muse account and
+SDK token are governed by AIPI's and Meta's terms; check them first.
+And this guide's build and flash offsets are verified on an AIPI
+Lite EVO; the plain AIPI Lite shares the board profile and flash
+layout but is untested with this base.
+
 ---
 
 ## (a) Finish AIPI's own setup first, and confirm stock works
@@ -44,8 +51,10 @@ else in this guide assumes.)
 A full-flash backup is the one artifact that can restore your device
 exactly as it is now — firmware, token, Wi-Fi, voice settings, all of
 it. Take it before the first custom flash, keep it private (it
-contains your token and voice key in readable form), and never share
-it.
+contains your token, voice key, and Wi-Fi password in readable
+form), and never share it. Store it outside any git repository —
+later steps have you cloning and pushing repos, and a backup
+committed to a public repo would publish those credentials.
 
 ```sh
 # find the port first (see step (e) for how to identify it)
@@ -195,8 +204,11 @@ Rules that keep you safe:
   different partition and is not touched. (Both offsets are this
   kit's partition table — `esp32/partitions_muse.csv`. If you
   changed the partition table, take the otadata offset from yours.)
-- If the flash goes wrong, the device is not bricked — the ROM
-  bootloader always answers esptool. Reflash the backup at `0x0`,
+- If the flash goes wrong, the device is normally recoverable — a
+  bad app flash cannot corrupt the mask-ROM bootloader, and esptool
+  can normally reach it. (If auto-reset into download mode ever fails:
+  hold BOOT, tap RESET, release BOOT, and flash again.) Reflash
+  the backup at `0x0`,
   or AIPI's stock app at `0x20000`. (The full-backup restore needs
   nothing else — the backup predates any OTA update, so its boot
   selector already points at `ota_0`. The stock-app flash does need
@@ -221,8 +233,9 @@ Rules that keep you safe:
      fault. Ask again in a way that draws a written answer.
    - A spoken reply should end cleanly: speech, a breath of quiet,
      stop. (The burst this guards against is in Google's payload
-     itself, measured against the live API — any firmware that plays
-     the payload raw plays it too. This base trims it.)
+     itself, measured against the live API in December 2026 — any
+     firmware that plays the payload raw plays it too. This base
+     trims it.)
 4. **Serial, if you want the receipts** (`idf.py -p <PORT> monitor`
    or any serial capture): look for the chat session connecting
    (`connected to VM …`), heartbeats with `raw=up`, a
@@ -234,7 +247,8 @@ Rules that keep you safe:
 ## (g) Stand up your own OTA repo
 
 This is the step that makes your install independent: your device
-will only ever update from hosting you control.
+checks the manifest at the URL you compiled in, and installs the
+image that manifest names — both on hosting you chose.
 
 **Layout.** A static HTTPS host is all it takes — GitHub Pages is
 the template. One repo, files at the root:
@@ -242,8 +256,13 @@ the template. One repo, files at the root:
 ```
 your-repo/
 ├── manifest.json        (from MANIFEST-TEMPLATE.json)
-└── 1.0.4-h.9-muse-gadget.bin   (your built app image)
+├── 1.0.4-h.9-muse-gadget.bin   (your built app image)
+├── LICENSE              (the SDK's Apache 2.0 text, from this kit's repo root)
+└── THIRD-PARTY-NOTICES.md  (this kit's THIRD-PARTY-NOTICES.md — the full third-party license texts)
 ```
+
+Include the license and notices: a publicly served binary carries
+the same redistribution obligations as the source.
 
 Publish it (for GitHub Pages: public repo, Pages serving from the
 branch root). Your manifest URL — the one from step (c) — is
@@ -286,18 +305,26 @@ from this kit — it is the format the code parses, verified against
 4. Push. Devices pick it up at their next check: once shortly after
    boot (after Wi-Fi settles ~30 s) and then every 24 hours.
 
+**Secure that account.** Anyone who gains control of your update
+repo or hosting account can publish firmware your device will
+install at its next check — with access to everything stored on
+it. Put 2FA on the account. If you don't want that exposure, leave
+the manifest URL at its placeholder (the firmware then never
+fetches) and update by USB instead.
+
 Keep versions moving forward. The self-update check itself is a
 plain string comparison, but the OTA engine underneath also applies
 its own "is this actually newer" gate, and a same-or-older version
 can be refused there.
 
-**Watch the first live update on serial.** This OTA path is young.
+**Watch the first live update on serial.** A full end-to-end OTA
+update has not yet been tested live on hardware.
 Known behaviour to expect: the module hands the image URL to the
 SDK's OTA task directly; if internal RAM is tight at that moment the
 task start can fail (`could not start OTA task` — seen on a sibling
 gadget's version of this design). The module treats that as an
-ordinary failure and retries at the next daily check — it can never
-block booting or talking — but for the *first* update, have the
+ordinary failure and retries at the next daily check — by design it
+cannot block booting or talking — but for the *first* update, have the
 serial log open (tag `link.selfupdate`) and watch it download,
 verify, and reboot into the new version. After one watched success,
 let it run itself.
@@ -319,13 +346,20 @@ serial terminal, 115200 baud):
 >tts.clear     erase all four, back to text-only
 ```
 
-No restart is needed; changes take effect on the next reply.
+No restart is needed; changes take effect on the next reply. The
+voice key and the Muse SDK token sit in the device's NVS
+unencrypted (this firmware, like AIPI's stock build, does not use
+flash encryption), so physical USB access to the device is access
+to them.
 
 - **Gemini.** Set the URL to the generateContent endpoint
   (`https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent`)
   with your Google AI Studio key and a Gemini voice name. The host
   name is matched exactly as written, lowercase — a URL that differs
   in case or scheme is treated as an OpenAI-shape endpoint instead.
+  That fall-through matters: an `http://` Google URL sends your key
+  in its Authorization header, **unencrypted**. Always use the
+  exact `https://` URL.
   Two settings behave differently on this path: the model is the one
   named in the URL itself (`>tts.model=` applies to the OpenAI
   dialect only), and `>tts.voice=` must name a voice — an empty
@@ -333,9 +367,10 @@ No restart is needed; changes take effect on the next reply.
   speaks the Gemini dialect automatically when the URL points at
   Google: key in an `x-goog-api-key` header, Google's request body,
   streamed decoding of the returned audio. The tail-garbage trim
-  from the README is in this path — Google's payload currently ends
-  with ~170 ms of full-scale noise after the speech fades, and the
-  firmware ends the reply at the quiet gap instead. The reply's
+  from the README is in this path — in our December 2026 tests,
+  Google's payload ends with ~170 ms of full-scale noise after the
+  speech fades, and the firmware ends the reply at the quiet gap
+  instead. The reply's
   speech is also capped at 90 seconds; longer replies truncate with
   a warning in the log and play what arrived.
 - **OpenAI shape.** Any other URL gets the OpenAI speech shape —
@@ -343,8 +378,12 @@ No restart is needed; changes take effect on the next reply.
   Bearer token — and the reply is played as MP3. That includes
   **servers on your own network**: the URL check is length-only, so
   an `http://192.168.…` endpoint on your LAN works (handy for a
-  local speech server on a home machine). Note the asymmetry: TTS
-  allows plain HTTP; OTA (step (g)) never does.
+  local speech server on a home machine). When you point the device
+  at a plain-HTTP server, first set `>tts.key=` to that server's
+  own key (or a dummy value): the key stays whatever it was last
+  set to and is sent to whatever URL is configured — never leave a
+  cloud API key in place behind an HTTP endpoint. Note the
+  asymmetry: TTS allows plain HTTP; OTA (step (g)) never does.
 - **Failure behaviour.** If the speech fetch fails for any reason —
   dead endpoint, bad key, no network — the reply still arrives as
   text on the screen. Voice is an enhancement, never a single point
