@@ -50,7 +50,8 @@ else in this guide assumes.)
 
 A full-flash backup is the one artifact that can restore your device
 exactly as it is now — firmware, token, Wi-Fi, voice settings, all of
-it. Take it before the first custom flash, keep it private (it
+it. (The restore itself was not exercised during this kit's testing;
+the app-only reflash in step (e) was, repeatedly.) Take it before the first custom flash, keep it private (it
 contains your token, voice key, and Wi-Fi password in readable
 form), and never share it. Store it outside any git repository —
 later steps have you cloning and pushing repos, and a backup
@@ -130,8 +131,9 @@ it does nothing. If they disagree (the classic case: you bumped
 `version.txt` but the generated sdkconfig kept the old base version),
 the device never considers itself current: every later check offers
 the update again, and only the OTA engine's own newer-version gate
-stops it re-applying the same image. Keep the two in step and the
-trap never arms.
+is expected to stop it re-applying the same image (that gate is SDK
+behaviour, not yet exercised on this base). Keep the two in step
+and the trap never arms.
 
 ## (d) Generate your avatar
 
@@ -173,7 +175,9 @@ python3 -m esptool --no-stub -p <PORT> flash_id
 
 Your AIPI is the one that answers **ESP32-S3**, 16 MB flash, with a
 MAC that matches your device code (the code is the MAC's last three
-bytes, e.g. code `A1B2C3` ↔ MAC `…:a1:b2:c3`).
+bytes, e.g. code `A1B2C3` ↔ MAC `…:a1:b2:c3` — observed on the kit's
+test device). If no port matches, stop and check rather than flash
+a port you cannot identify.
 
 Then flash — this writes **only** the app at `0x20000` (run it from
 the `esp32/` directory, where the build left its output):
@@ -396,10 +400,12 @@ pasting it into a chat for your Muse to relay.
   set to and is sent to whatever URL is configured — never leave a
   cloud API key in place behind an HTTP endpoint. Note the
   asymmetry: TTS allows plain HTTP; OTA (step (g)) never does.
-- **Failure behaviour.** If the speech fetch fails for any reason —
-  dead endpoint, bad key, no network — the reply still arrives as
-  text on the screen. Voice is an enhancement, never a single point
-  of failure.
+- **Failure behaviour.** In the failure cases tested — dead
+  endpoint, bad key, no network — the reply still arrives as text
+  on the screen. Voice is an enhancement, not a single point of
+  failure. And don't post serial captures without reading them
+  first: a capture can include a `>tts.key=` line you typed, even
+  though the `>tts?` report never prints the key.
 
 ---
 

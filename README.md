@@ -25,7 +25,9 @@ Independent project: not affiliated with or endorsed by AIPI, Meta,
 or Google; their names are used only to identify the products this
 works with. Verified on one AIPI Lite EVO in December 2026; the
 plain AIPI Lite shares the board profile and flash layout but has
-not been tested with this base.
+not been tested with this base. Flashing modified firmware may
+affect AIPI's warranty, and your accounts sit under AIPI's, Meta's,
+and Google's terms — the guide flags this again before step (a).
 
 ## Who this is for
 
@@ -38,7 +40,7 @@ cable, and your own Muse to generate your avatar and help you through
 the build — the guide is written for a person and their Muse to follow
 together.
 
-## The four defects, plainly
+## Three defects and one payload workaround, plainly
 
 The first three were found the same way: build the public tree, flash
 it, watch it fail against the same device where AIPI's shipped build
@@ -72,7 +74,7 @@ Google's payload, measured off-device against the live API.
    header, streams the (very large) response without buffering it
    whole, and plays the returned audio. Other URLs keep the
    OpenAI shape, untouched.
-4. **Google's audio arrives damaged at the end.** Gemini's speech
+4. **Google's audio arrived damaged at the end, in our tests.** Gemini's speech
    payload is a WAV file whose last ~170 ms is full-volume digital
    garbage that starts *after* the speech has already faded to
    silence — heard on the device as a burst of TV static at the end
@@ -84,10 +86,14 @@ Google's payload, measured off-device against the live API.
    **Fix:** the firmware strips the WAV wrapper, finds the quiet gap
    before the garbage, ends the reply there, and fades out. If a reply
    ever runs loud to the very end, it only fades — nothing is cut.
+   The trim looks only at the final 600 ms, and cuts only when what
+   follows the quiet gap looks like the measured garbage (sustained
+   clipping at the rails, or a strong DC bias); speech after a
+   natural pause is kept — the kit's host tests cover both cases.
 
 **One addition, not a defect:** the public tree has no self-update —
-new firmware only ever arrives by USB. This base adds a small
-self-update module: the device checks a manifest on **your own**
+new firmware only ever arrives by USB. This base adds a small,
+experimental self-update module: the device checks a manifest on **your own**
 hosting once after boot and then daily, and updates itself into its
 spare firmware slot when you publish a newer build there. The
 module's fetch and failure paths are device-verified; a full
@@ -98,9 +104,11 @@ you watch the first one on serial. See the guide, section (g).
 
 - **Back up the whole device first.** The guide's step (b) is a full
   16 MB flash read. A complete backup (step (b) checks the file's
-  exact size) restores the device exactly as it was, settings
+  exact size) should restore the device exactly as it was, settings
   included — the restore itself was not exercised during this kit's
-  testing; the app-only reflash was, repeatedly. The ESP32-S3's ROM
+  testing; the app-only reflash was, repeatedly. (Step (b) also
+  describes a two-read SHA-256 check for a backup you may one day
+  stake the device on.) The ESP32-S3's ROM
   bootloader is mask ROM — no flash
   write can alter it, so recovery over USB is normally possible
   (if auto-reset into download mode ever fails: hold BOOT, tap
@@ -112,8 +120,8 @@ you watch the first one on serial. See the guide, section (g).
   everything back, settings included, on purpose) and resetting the
   boot selector at `0x1D000` after an OTA update (step (e)). Your
   Muse SDK token, Wi-Fi, and voice settings live in a separate NVS
-  partition that app flashes never touch — they survive every flash,
-  including a flash back to AIPI's stock build.
+  partition that app flashes never touch — they survive every
+  app-only flash, including a flash back to AIPI's stock build.
 - **Your keys are not in this kit's source or built image.** The
   Gemini/OpenAI key and the Muse SDK token are stored in your
   device's NVS, where AIPI's own setup put them. They are not in
@@ -165,7 +173,9 @@ as the upstream SDK does by default.
 
 The upstream SDK's own README — including its third-party license
 table (minimp3 CC0, the MIT panel-init sequence, the BSD-2 font) — is
-preserved at `docs/SDK-README.md`. No upstream NOTICE file exists in
+preserved at `docs/SDK-README.md`; the full third-party license
+texts are collected in `THIRD-PARTY-NOTICES.md` at the repo root.
+No upstream NOTICE file exists in
 the tree to carry over; this kit's changes from upstream are the ones
 itemized in this README, with the full detail in the repository's
 git history; each upstream file the kit modified also carries a
