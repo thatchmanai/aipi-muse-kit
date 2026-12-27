@@ -30,8 +30,10 @@ together.
 
 ## The four defects, plainly
 
-All four were found the same way: build the public tree, flash it, watch
-it fail against the same device where AIPI's shipped build works.
+The first three were found the same way: build the public tree, flash
+it, watch it fail against the same device where AIPI's shipped build
+works. The fourth is not a defect in the tree at all — it is in
+Google's payload, measured off-device against the live API.
 
 1. **Chat never connects.** A build from the public tree boots, joins
    Wi-Fi, and then reports "Can't reach Muse's server" forever. The
@@ -81,11 +83,15 @@ guide, section (g).
   16 MB flash read. A backup restores the device exactly as it was,
   settings included. The ESP32-S3's ROM bootloader cannot be bricked
   by a bad app flash.
-- **App-partition-only flashes, always.** Every flash in the guide
-  writes only the app at `0x20000`. Your Muse SDK token, Wi-Fi, and
-  voice settings live in a separate NVS partition that flashing never
-  touches — they survive every flash, including a flash back to
-  AIPI's stock build.
+- **App-partition-only flashes, with two named exceptions.** Every
+  flash in the guide writes only the app at `0x20000` — except the
+  two recovery writes the guide calls out where they happen:
+  restoring your full backup at `0x0` (step (b), which puts
+  everything back, settings included, on purpose) and resetting the
+  boot selector at `0x1D000` after an OTA update (step (e)). Your
+  Muse SDK token, Wi-Fi, and voice settings live in a separate NVS
+  partition that app flashes never touch — they survive every flash,
+  including a flash back to AIPI's stock build.
 - **Your keys are never in the firmware.** The Gemini/OpenAI key and
   the Muse SDK token exist only in your device's NVS, where AIPI's
   own setup put them. They are not in this source, not in the built
@@ -97,6 +103,10 @@ history, and the built image backs that claim.
   with the SDK's public development key (see License), so the
   signature proves integrity, not origin — the real protection is
   that a device only ever fetches updates from your own HTTPS host.
+  The firmware enforces the "your own" part as far as it can: it
+  refuses to fetch anything at all from a non-HTTPS manifest URL or
+  from the placeholder URL the tree ships with, so a build whose
+  owner never set their URL stays silent.
 
 ## The avatar
 

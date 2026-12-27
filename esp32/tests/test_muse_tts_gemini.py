@@ -402,6 +402,46 @@ static void loud_final_words_kept() {
     assert(out[out.size() - 1] == 0);            /* faded to zero */
 }
 
+/* (f) The measured burst followed by trailing silence: speech, the
+ * near-silence gap, the garbage burst, then 100 ms of near-silence to
+ * the end of the buffer. The trailing run is still open at the end, so
+ * it must not displace the pre-burst gap — the burst is still cut. */
+static void burst_then_trailing_silence_trimmed() {
+    const int rate = 24000;
+    std::vector<int16_t> samples;
+    for (int i = 0; i < rate / 2; i++) {          /* 500 ms of speech */
+        samples.push_back((i % 240 < 120) ? 10000 : -10000);
+    }
+    size_t gap_start = samples.size();
+    for (int i = 0; i < rate / 10; i++) {         /* 100 ms near-silence */
+        samples.push_back(100);
+    }
+    for (int i = 0; i < rate * 17 / 100; i++) {   /* 170 ms garbage burst */
+        samples.push_back((i % 2) ? 32767 : -32768);
+        if (i % 97 == 0) {
+            samples.back() = 32767;               /* positive DC bias */
+        }
+    }
+    for (int i = 0; i < rate / 10; i++) {         /* 100 ms trailing silence */
+        samples.push_back(100);
+    }
+    std::vector<uint8_t> pcm = pcm_bytes_of(samples);
+    std::string json = response(pcm);
+    sink_t sink;
+    muse_gemini_rx_t rx;
+    muse_gemini_wav_t wav;
+    extract_wav(json, 4096, sink, rx, wav);
+    assert(sink.pcm == pcm);
+
+    std::vector<int16_t> out = samples_of(sink.pcm);
+    int trimmed_ms = -1;
+    size_t kept = muse_gemini_tail_clean(out.data(), out.size(), rate, &trimmed_ms);
+    size_t expect = gap_start + (size_t)rate * 30 / 1000;
+    assert(kept == expect);
+    assert(trimmed_ms == 340);                    /* 870 ms in, 530 ms kept */
+    assert(out[kept - 1] == 0);
+}
+
 /* (c) Raw L16 streams that are not WAV must come through the WAV skip
  * byte for byte, exactly as the extractor alone delivered them before. */
 static void raw_parity() {
@@ -461,6 +501,7 @@ int main(int argc, char **argv) {
     case 5: raw_parity(); break;
     case 6: pause_keeps_final_words(); break;
     case 7: loud_final_words_kept(); break;
+    case 8: burst_then_trailing_silence_trimmed(); break;
     default: return 2;
     }
 }
@@ -507,6 +548,9 @@ int main(int argc, char **argv) {
 
     def test_loud_final_words_kept(self):
         self.run_case(7)
+
+    def test_burst_then_trailing_silence_trimmed(self):
+        self.run_case(8)
 
 
 if __name__ == '__main__':

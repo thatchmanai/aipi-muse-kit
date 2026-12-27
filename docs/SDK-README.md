@@ -43,7 +43,7 @@ limitations under the License.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/images/muse-gadgets-dark.png">
+    <source media="(prefers-color-scheme: dark)" srcset="../.github/images/muse-gadgets-dark.png">
     <img src="../.github/images/muse-gadgets-light.png" width="900" alt="Muse gadgets: a Waveshare round AMOLED, an M5Stack StickS3, Muse Home Link, a Raspberry Pi and a Seeed reTerminal e-ink display">
   </picture>
 </p>

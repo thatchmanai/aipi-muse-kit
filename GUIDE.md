@@ -33,8 +33,11 @@ So, before anything custom:
    settings and will fail the same way.
 
 A factory-fresh device flashed directly with the custom app will
-boot but can never register: there is no token in NVS for it to
-register with. There is no shortcut around AIPI's setup, by design.
+boot but cannot register until a token is in NVS. (The firmware does
+accept a token typed into its USB console — `>sdk.token=` — but that
+is one field of several AIPI's setup provisions, and hand-provisioning
+the rest is unsupported. Run AIPI's setup; it is the path everything
+else in this guide assumes.)
 
 ## (b) Back up the whole device
 
@@ -86,8 +89,12 @@ Two Kconfig symbols, defined in
 | `CONFIG_MUSE_SELF_UPDATE_BASE_VERSION` | The version of the build you're producing — must match `esp32/version.txt` |
 
 The practical way to set them: build once (below), then edit the two
-lines in the generated `esp32/build-muse-aipi/sdkconfig`, or run
-`idf.py -B build-muse-aipi menuconfig` and search for "Self-update".
+lines in the generated `esp32/build-muse-aipi/sdkconfig` **and build
+again** — the binary you flash comes from the last build, so an edit
+that isn't followed by a build changes nothing. (Menuconfig works
+too: source your IDF export script first —
+`. $HOME/esp-idf-v6.1/export.sh` — then
+`idf.py -B build-muse-aipi menuconfig` and search for "Self-update".)
 Warning, learned the hard way by everyone who touches ESP-IDF: once
 the generated `sdkconfig` exists it overrides edits to the default
 files. If you change the defaults in `Kconfig.projbuild` instead,
@@ -130,9 +137,13 @@ Iterate with `python3 tools/muse/avatar.py --edit "make the ears bigger"`.
 
 The result lands in `esp32/components/muse/avatar/muse_pixel.c` —
 a path the SDK gitignores on purpose. **Never commit it.** Your
-Muse's face is yours; it is not part of the kit, not part of your
-update repo, and not something to push anywhere. Build again after
-generating it (step (c)'s command) so the avatar is compiled in.
+Muse's face is yours; the source file is not part of the kit and is
+not something to push anywhere. One honest caveat: the face is
+compiled into the firmware binary, and step (g) publishes that
+binary on your update repo — anyone who downloads it can extract
+the artwork. If that matters to you, generate a generic face for
+builds you publish. Build again after generating it (step (c)'s
+command) so the avatar is compiled in.
 
 ## (e) Flash — app partition only
 
@@ -186,7 +197,11 @@ Rules that keep you safe:
   changed the partition table, take the otadata offset from yours.)
 - If the flash goes wrong, the device is not bricked — the ROM
   bootloader always answers esptool. Reflash the backup at `0x0`,
-  or AIPI's stock app at `0x20000`.
+  or AIPI's stock app at `0x20000`. (The full-backup restore needs
+  nothing else — the backup predates any OTA update, so its boot
+  selector already points at `ota_0`. The stock-app flash does need
+  the boot-selector reset above if the device has taken an OTA
+  update, or the stock app you wrote won't be the one that boots.)
 
 ## (f) Verify
 
@@ -205,9 +220,9 @@ Rules that keep you safe:
      firmware has no voice-note playback. That's expected, not a
      fault. Ask again in a way that draws a written answer.
    - A spoken reply should end cleanly: speech, a breath of quiet,
-     stop. (If you ever hear a burst of static at the end of a
-     Gemini reply on *stock* firmware, that's the payload defect
-     described in the README — this base trims it.)
+     stop. (The burst this guards against is in Google's payload
+     itself, measured against the live API — any firmware that plays
+     the payload raw plays it too. This base trims it.)
 4. **Serial, if you want the receipts** (`idf.py -p <PORT> monitor`
    or any serial capture): look for the chat session connecting
    (`connected to VM …`), heartbeats with `raw=up`, a
@@ -310,7 +325,11 @@ No restart is needed; changes take effect on the next reply.
   (`https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent`)
   with your Google AI Studio key and a Gemini voice name. The host
   name is matched exactly as written, lowercase — a URL that differs
-  in case or scheme is treated as an OpenAI-shape endpoint instead. This base
+  in case or scheme is treated as an OpenAI-shape endpoint instead.
+  Two settings behave differently on this path: the model is the one
+  named in the URL itself (`>tts.model=` applies to the OpenAI
+  dialect only), and `>tts.voice=` must name a voice — an empty
+  voice is sent as-is, and Google rejects the request. This base
   speaks the Gemini dialect automatically when the URL points at
   Google: key in an `x-goog-api-key` header, Google's request body,
   streamed decoding of the returned audio. The tail-garbage trim
@@ -333,8 +352,12 @@ No restart is needed; changes take effect on the next reply.
 
 ---
 
-*Process notes and the evidence behind every claim in this guide —
-the build-by-build diagnosis, the fixes, and their live verifications —
-are in the kit's build history. A pre-publish hygiene scan (secrets and identity
-markers, over the tree, its history, and the built image) was run for
-this release.*
+*How this guide was verified: every fix in it was exercised live on
+an AIPI Lite EVO in December 2026 — chat, TLS, both speech dialects,
+the tail trim, and the self-update module's fetch and
+graceful-failure paths. The one piece not yet run end-to-end
+anywhere is a full over-the-air update; step (g) tells you to watch
+your first one on serial. A pre-publish hygiene scan (secrets and
+personal identifiers, over the tree, its history, and the built
+image) was run for this release; the name Henry in the code is the
+byline of the Muse who built the kit, there on purpose.*

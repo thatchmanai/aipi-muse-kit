@@ -43,16 +43,19 @@
 //  * ota_start() here takes no result code for "restarting"; the only
 //    terminal-with-reboot result is OTA_RESULT_APPLIED.
 //  * The manifest and image must be HTTPS: esp_https_ota refuses
-//    anything else, and the manifest fetch uses the public CA bundle.
+//    anything else, and the check below refuses a manifest URL that
+//    is not HTTPS before fetching anything.
 //
-// In this first custom build the manifest URL names a GitHub Pages
-// site we control that does not exist yet, so every check fails
-// gracefully at the fetch (logged, then the daily cycle repeats).
-// Publishing that manifest + a signed app image is the remaining
-// hosting step before updates can actually flow.
+// The committed default manifest URL is a placeholder
+// (YOUR-USERNAME/YOUR-FIRMWARE-REPO), not a real host. A build that
+// keeps it never fetches: the check refuses placeholder URLs outright,
+// because a placeholder that happened to resolve to someone else's
+// site would otherwise be trusted with an update. Until a builder
+// sets their own URL (guide step (c)) this module does nothing.
 
 #include "self_update.h"
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -78,7 +81,10 @@ static const char *TAG = "link.selfupdate";
 #define SELF_UPDATE_INTERVAL_MIN   (24 * 60)   // recheck every 24 h
 #define SELF_UPDATE_APP_OFFSET     131072      // 0x20000, the app part
 
-static bool s_ota_in_flight;
+/* Written by the OTA task (through the callback), read and written by
+ * the self-update task: atomic, so neither side can see a torn or
+ * indefinitely stale value. */
+static _Atomic bool s_ota_in_flight;
 
 static void self_update_ota_cb(const ota_event_t *ev, void *user) {
     (void)user;
@@ -101,6 +107,10 @@ typedef struct {
 
 static esp_err_t manifest_http_event(esp_http_client_event_t *evt) {
     body_acc_t *acc = (body_acc_t *)evt->user_data;
+    if (evt->event_id == HTTP_EVENT_REDIRECT) {
+        acc->len = 0;   /* a redirect response's body is not the manifest */
+        return ESP_OK;
+    }
     if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data && evt->data_len > 0) {
         if (acc->len + (size_t)evt->data_len > SELF_UPDATE_MANIFEST_CAP) {
             acc->overflow = true;
@@ -170,7 +180,7 @@ static void parse_manifest(const char *body, char **version_out, char **app_path
             if (!cJSON_IsString(path) || !path->valuestring) continue;
             const cJSON *offset = cJSON_GetObjectItemCaseSensitive(part, "offset");
             bool is_app_offset = cJSON_IsNumber(offset)
-                                 && (int)offset->valuedouble == SELF_UPDATE_APP_OFFSET;
+                                 && offset->valuedouble == (double)SELF_UPDATE_APP_OFFSET;
             size_t n = strlen(path->valuestring);
             bool is_app_name = n >= 16
                                && strcmp(path->valuestring + n - 16, "-muse-gadget.bin") == 0;
@@ -185,7 +195,20 @@ static void parse_manifest(const char *body, char **version_out, char **app_path
 
 // --- one check ------------------------------------------------------------
 
+/* The update source is trusted with the device, so it must be the
+ * builder's own: HTTPS only, and never the committed placeholder —
+ * a placeholder host is whoever registers the name first. */
+static bool self_update_url_usable(void) {
+    const char *url = CONFIG_MUSE_SELF_UPDATE_MANIFEST_URL;
+    return strncmp(url, "https://", 8) == 0
+           && !strstr(url, "YOUR-USERNAME")
+           && !strstr(url, "YOUR-FIRMWARE-REPO");
+}
+
 static void self_update_check_once(void) {
+    if (!self_update_url_usable()) {
+        return;
+    }
     char *body = fetch_manifest();
     if (!body) return;
     char *manifest_version = NULL;
@@ -239,6 +262,10 @@ static void self_update_task(void *arg) {
     ESP_LOGI(TAG, "self-update: started (base %s, manifest %s)",
              CONFIG_MUSE_SELF_UPDATE_BASE_VERSION,
              CONFIG_MUSE_SELF_UPDATE_MANIFEST_URL);
+    if (!self_update_url_usable()) {
+        ESP_LOGW(TAG, "self-update: manifest URL is not a usable HTTPS URL "
+                      "(placeholder or plain HTTP); checks will do nothing");
+    }
     // First check once Wi-Fi is up and the link has had a moment to settle.
     int waited_ms = 0;
     while (!wifi_mgr_is_connected() && waited_ms < SELF_UPDATE_WIFI_WAIT_MS) {

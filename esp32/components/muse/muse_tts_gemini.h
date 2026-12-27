@@ -104,6 +104,24 @@ static inline char *muse_gemini_tts_body(const char *text, const char *voice)
     cJSON_AddItemToObject(gen, "responseModalities", modalities);
     cJSON_AddItemToObject(gen, "speechConfig", speech);
     cJSON_AddItemToObject(root, "generationConfig", gen);
+    /* The adds above can only fail on OOM, which the up-front allocation
+     * check does not cover (each add allocates for keys and strings). If
+     * one did, the body would go out missing its text or its voice and
+     * fail at the server with a misleading error; verify the two fields
+     * the request cannot do without and fail the build instead. */
+    const cJSON *contents_arr = cJSON_GetObjectItemCaseSensitive(root, "contents");
+    const cJSON *content0 = cJSON_GetArrayItem(contents_arr, 0);
+    const cJSON *parts_arr = cJSON_GetObjectItemCaseSensitive(content0, "parts");
+    const cJSON *part0 = cJSON_GetArrayItem(parts_arr, 0);
+    const cJSON *speech_cfg = cJSON_GetObjectItemCaseSensitive(gen, "speechConfig");
+    const cJSON *voice_cfg2 = cJSON_GetObjectItemCaseSensitive(speech_cfg, "voiceConfig");
+    const cJSON *prebuilt2 =
+        cJSON_GetObjectItemCaseSensitive(voice_cfg2, "prebuiltVoiceConfig");
+    if (!cJSON_IsString(cJSON_GetObjectItemCaseSensitive(part0, "text")) ||
+        !cJSON_IsString(cJSON_GetObjectItemCaseSensitive(prebuilt2, "voiceName"))) {
+        cJSON_Delete(root);
+        return NULL;
+    }
     char *json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     return json;
@@ -192,7 +210,7 @@ static inline void muse_gemini_rx_byte(muse_gemini_rx_t *rx, uint8_t c, muse_gem
         if (c == '"') {
             rx->state = MUSE_GEMINI_RX_DATA;
             rx->found = true;
-        } else if (c != ' ' && c != '\t' && c != ':') {
+        } else if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != ':') {
             rx->state = MUSE_GEMINI_RX_SEARCH;   /* a "data" that was not a key */
             rx->key_match = 0;
         }
@@ -339,8 +357,13 @@ static inline void muse_gemini_wav_byte(muse_gemini_wav_t *w, uint8_t c, muse_ge
                 w->left = w->chunk_size;
                 w->state = w->left ? MUSE_GEMINI_WAV_DATA : MUSE_GEMINI_WAV_DROP;
             } else {
-                /* Chunk payloads are padded to an even size. */
-                w->left = w->chunk_size + (w->chunk_size & 1);
+                /* Chunk payloads are padded to an even size. A chunk_size
+                 * of 0xFFFFFFFF would wrap the +1 pad to 0 and desync the
+                 * parse; saturate instead (such a chunk is not real WAV,
+                 * and the stream simply ends inside it). */
+                w->left = w->chunk_size == 0xFFFFFFFFu
+                              ? 0xFFFFFFFFu
+                              : w->chunk_size + (w->chunk_size & 1);
                 w->state = w->left ? MUSE_GEMINI_WAV_SKIP : MUSE_GEMINI_WAV_ID;
             }
         }
@@ -399,7 +422,10 @@ static inline void muse_gemini_wav_finish(muse_gemini_wav_t *w, muse_gemini_pcm_
  *
  *   - scan the final 600 ms for the last near-silence run (at least 40 ms
  *     where every |sample| stays below 800; the garbage's own zero run is
- *     ~30 ms, under the bar) that is followed by more than 20 ms of audio;
+ *     ~30 ms, under the bar) that ends inside the buffer with more than
+ *     20 ms of audio after it (a run still open at the end has nothing
+ *     after it and never qualifies; if the last ended run has too
+ *     little after it, the run before it is judged instead);
  *     if one exists AND the audio after it looks like the measured
  *     garbage (sustained clipping at the rails, or a strong DC bias —
  *     a natural pause before a reply's last words has neither, and
@@ -454,11 +480,20 @@ static inline size_t muse_gemini_tail_clean(int16_t *pcm, size_t samples, int ra
         window = samples;
     }
     size_t min_run = (size_t)rate * MUSE_GEMINI_TAIL_SILENCE_MS / 1000;
+    size_t after = (size_t)rate * MUSE_GEMINI_TAIL_AFTER_MS / 1000;
     size_t start = samples - window;
     bool in_run = false;
     size_t run_start = 0;
+    /* The last two runs that ENDED inside the buffer (a loud sample
+     * followed them). A run still open at the end of the buffer is not
+     * recorded: nothing follows it, so it can never qualify, and
+     * recording it would displace the pre-garbage gap whenever silence
+     * trails the burst. If the last ended run has too little audio
+     * after it to judge, the decision falls back to the one before. */
     bool have_run = false;
-    size_t last_run = 0;
+    size_t last_run = 0, last_end = 0;
+    bool have_prev = false;
+    size_t prev_run = 0, prev_end = 0;
     for (size_t i = start; i < samples; i++) {
         bool quiet = pcm[i] < MUSE_GEMINI_TAIL_THRESHOLD && pcm[i] > -MUSE_GEMINI_TAIL_THRESHOLD;
         if (quiet) {
@@ -468,21 +503,22 @@ static inline size_t muse_gemini_tail_clean(int16_t *pcm, size_t samples, int ra
             }
         } else {
             if (in_run && i - run_start >= min_run) {
-                have_run = true;
+                prev_run = last_run;
+                prev_end = last_end;
+                have_prev = have_run;
                 last_run = run_start;
+                last_end = i;
+                have_run = true;
             }
             in_run = false;
         }
     }
-    if (in_run && samples - run_start >= min_run) {
-        have_run = true;
-        last_run = run_start;
-    }
     if (have_run) {
-        size_t run_end = last_run;
-        while (run_end < samples && pcm[run_end] < MUSE_GEMINI_TAIL_THRESHOLD &&
-               pcm[run_end] > -MUSE_GEMINI_TAIL_THRESHOLD) {
-            run_end++;
+        size_t run_begin = last_run;
+        size_t run_end = last_end;
+        if (samples - run_end <= after && have_prev) {
+            run_begin = prev_run;
+            run_end = prev_end;
         }
         /* The segment after the silence must look like the measured
          * garbage before anything is cut: at least a quarter of its
@@ -508,9 +544,8 @@ static inline size_t muse_gemini_tail_clean(int16_t *pcm, size_t samples, int ra
                       mean >= MUSE_GEMINI_TAIL_GARBAGE_DC ||
                       mean <= -MUSE_GEMINI_TAIL_GARBAGE_DC;
         }
-        if (garbage &&
-            samples - run_end > (size_t)rate * MUSE_GEMINI_TAIL_AFTER_MS / 1000) {
-            size_t keep = last_run + (size_t)rate * MUSE_GEMINI_TAIL_KEEP_MS / 1000;
+        if (garbage && samples - run_end > after) {
+            size_t keep = run_begin + (size_t)rate * MUSE_GEMINI_TAIL_KEEP_MS / 1000;
             if (keep < samples) {
                 if (trimmed_ms) {
                     *trimmed_ms = (int)((samples - keep) * 1000 / (size_t)rate);

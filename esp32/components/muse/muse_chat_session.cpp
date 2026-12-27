@@ -1778,12 +1778,12 @@ static bool step_tts_fetch_gemini(const char *url, const char *key, const char *
                 break;
             }
             muse_gemini_rx_feed(&rx, chunk, (size_t)n, gemini_wire_pcm, &wire);
-            if (rx.done || sink.oom) {
-                break;
+            if (rx.done || sink.oom || sink.truncated) {
+                break;   /* past the cap, further audio is dropped anyway */
             }
         }
         esp_http_client_close(client);
-        if (!rx.done) {
+        if (!rx.done && !sink.truncated) {
             /* The stream ended (or errored) before the reply's audio
              * data closed: what arrived still plays, but say so. */
             ESP_LOGW(TAG, "TTS: gemini stream ended early; playing what arrived");
@@ -1945,10 +1945,13 @@ static bool step_tts_fetch(const char *text, uint8_t **out, size_t *out_len, boo
     if (!url[0]) {
         return false;   /* nothing configured: the text-only fallback keeps the reply */
     }
-    /* The Gemini key travels in a header, so the Gemini path is chosen
-     * only for Google's exact HTTPS prefix — a URL that merely contains
-     * the host name (another host, a query string, plain http) must
-     * never receive the key. */
+    /* The dialect is chosen by the URL's exact prefix, so the Google
+     * request shape (x-goog-api-key header, Gemini body) is built only
+     * for Google's own HTTPS endpoint — a URL that merely contains the
+     * host name (another host, a query string, plain http) is treated
+     * as an OpenAI-shape endpoint instead. Either way the configured
+     * endpoint receives the configured key, in its dialect's header;
+     * the prefix match is what keeps the two dialects from crossing. */
     static const char kGeminiPrefix[] = "https://generativelanguage.googleapis.com/";
     if (strncmp(url, kGeminiPrefix, sizeof(kGeminiPrefix) - 1) == 0) {
         if (!step_tts_fetch_gemini(url, key, voice, text, out, out_len)) {
