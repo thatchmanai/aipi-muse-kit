@@ -88,6 +88,29 @@ menu "ESP32 Device SDK"
             Optional OTA parameters in Wi-Fi setup are ignored so provisioning
             can finish normally. Internal builds enable this explicitly.
 
+    config MUSE_SELF_UPDATE_MANIFEST_URL
+        string "Self-update firmware manifest URL (Henry custom build)"
+        default "https://YOUR-USERNAME.github.io/YOUR-FIRMWARE-REPO/manifest.json"
+        help
+            Henry custom build (ported from the ESP32-C5 gadget's patch
+            0010, not upstream): the firmware manifest the self-update
+            task polls at boot, then daily. When the manifest's version
+            differs from MUSE_SELF_UPDATE_BASE_VERSION, the task hands
+            the manifest's app image to the SDK's OTA engine
+            (ota_start). The URL must be HTTPS (esp_https_ota refuses
+            anything else). Requires HOMEHUB_OTA_ENABLED.
+
+    config MUSE_SELF_UPDATE_BASE_VERSION
+        string "Custom-build version this build carries (self-update)"
+        default "1.0.4-h.1"
+        help
+            The version of this custom build line. The self-update task
+            compares the manifest's version against this string —
+            deliberately NOT against the running image's own version
+            string, which for a locally built image carries a local
+            git-describe suffix and would never match a published
+            build's.
+
     config HOMEHUB_SUPPORT_BUG_REPORT
         bool "Enable private support bug reporting"
         default n

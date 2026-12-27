@@ -59,6 +59,7 @@
 #include "tunnel_netif.h"
 #include "net_discovery.h"
 #include "ota.h"
+#include "self_update.h"
 #include "link_pairing.h"
 #include "bug_report.h"
 #include "diagnostic_log.h"
@@ -2544,6 +2545,7 @@ void app_run(void) {
         ESP_LOGW(TAG, "running a PENDING_VERIFY OTA image; awaiting health check");
     }
     xTaskCreate(ota_verify_task, "ota_verify", 4096, NULL, 4, NULL);
+    self_update_start();   // Henry custom build: periodic manifest self-update check
 
     bool setup_complete = config_setup_complete();
     bool provisioned = config_is_provisioned();

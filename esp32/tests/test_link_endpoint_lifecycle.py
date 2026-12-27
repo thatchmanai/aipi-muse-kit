@@ -121,6 +121,7 @@ void diagnostic_log_clear(void) {
     log_clears++;
 }
 static void wifi_mgr_disconnect(void) {}
+static void self_update_start(void) {}
 static void ui_set_vm(const char *value) { (void)value; }
 static void ui_set_wifi(const char *value) { (void)value; }
 @PRODUCTION@
