@@ -84,5 +84,13 @@ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 # Small mallocs stop eating internal RAM (sdkconfig.muse set 4096).
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
 
+# h.5: Gemini TTS (generativelanguage.googleapis.com) failed TLS
+# verification on h.4 — "No matching trusted root certificate found",
+# mbedtls_ssl_handshake -0x3000 — because the Google Trust Services
+# chain is cross-signed and ESP-IDF's cross-signed bundle verification
+# is off by default. AIPI's stock 1.0.4 notes advertised exactly this
+# fix for cross-signed chains; their release build enables it.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY=y
+
 # AIPI replies are Chinese: captions and replies draw CJK from Unifont.
 CONFIG_MUSE_CJK_FONT=y
