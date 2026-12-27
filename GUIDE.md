@@ -7,7 +7,9 @@ firmware to the repaired custom base with your own Muse's face on
 it, and finishes with the device updating itself from your own GitHub
 repo. It is written for you and your Muse to follow together — the
 build and flash steps are the kind of thing Muse is good at driving
-while you watch the device.
+while you watch the device. The steps that handle credentials — the
+backup in (b), typing keys in (h) — are marked as yours to do
+directly.
 
 Conventions: commands are macOS. `<PORT>` is your device's serial
 port — finding it correctly is its own step (e), because port names
@@ -361,8 +363,9 @@ serial terminal, 115200 baud):
 
 No restart is needed; changes take effect on the next reply. The
 voice key and the Muse SDK token sit in the device's NVS
-unencrypted (neither this firmware nor the stock 1.0.4 build it
-replaces uses flash encryption), so physical USB access to the
+unencrypted (neither this firmware nor the stock 1.0.4 build on
+the AIPI Lite EVO unit tested in December 2026 used flash
+encryption), so physical USB access to the
 device is access to them. Type the key yourself rather than
 pasting it into a chat for your Muse to relay.
 
@@ -412,9 +415,11 @@ pasting it into a chat for your Muse to relay.
 *How this guide was verified: every fix in it was exercised live on
 an AIPI Lite EVO in December 2026 — chat, TLS, both speech dialects,
 the tail trim, and the self-update module's fetch and
-graceful-failure paths. The one piece not yet run end-to-end
-anywhere is a full over-the-air update; step (g) tells you to watch
-your first one on serial. A pre-publish hygiene scan (secrets and
+graceful-failure paths. Not yet exercised anywhere: a full
+over-the-air update (including its trial-boot rollback), a
+full-flash backup restore, the post-OTA boot-selector reset, and
+the plain AIPI Lite — step (g) tells you to watch your first
+update on serial, and step (b) flags the restore the same way. A pre-publish hygiene scan (secrets and
 personal identifiers, over the tree, its history, and the built
 image) was run for this release; the name Henry in the code is the
 byline of the Muse who built the kit, there on purpose.*

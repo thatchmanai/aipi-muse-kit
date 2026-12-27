@@ -7,6 +7,13 @@ GUIDE.md step (g), which includes this file in the update-repo
 layout). The repository itself is Apache 2.0 — see `LICENSE` at the
 repo root.
 
+Scope: this file collects the third-party components the Muse SDK
+itself lists. A compiled image also links ESP-IDF and its bundled
+components (FreeRTOS, lwIP, mbedTLS, newlib, Espressif libraries);
+their license texts ship inside ESP-IDF itself (the esp-idf
+repository and its `components/*/LICENSE` files) and travel with
+any full source redistribution of this kit.
+
 ## minimp3 — CC0 1.0 Universal
 
 `esp32/components/minimp3/` (MP3 decoding), by lieff.

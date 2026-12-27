@@ -33,8 +33,8 @@ and Google's terms — the guide flags this again before step (a).
 
 Owners of an AIPI Lite or Lite EVO who have completed AIPI's own Muse
 setup (the device is paired to their Muse, on their Wi-Fi, with a voice
-service configured) and who want their own Muse's face and voice on
-the device, with fixes the public tree is missing. You need a computer
+service configured) and who want their own Muse's face on
+the device, with working speech and fixes the public tree is missing. You need a computer
 that can run ESP-IDF and esptool (the guide is written for Mac), a USB-C
 cable, and your own Muse to generate your avatar and help you through
 the build — the guide is written for a person and their Muse to follow
@@ -129,7 +129,7 @@ you watch the first one on serial. See the guide, section (g).
   pre-publish sanitization scan of the tree, its history, and the
   built image (gitleaks plus identity/secret pattern scans,
   December 27, 2026) found none.
-- **Over-the-air updates are integrity-checked by the SDK's own
+- **Over-the-air updates are corruption-checked by the SDK's own
   engine** (SHA-256, plus a trial boot with rollback to the previous
   slot if the new image doesn't check in healthy — SDK behaviour,
   not yet exercised on this base). Builds are signed
