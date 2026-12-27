@@ -108,9 +108,12 @@ you watch the first one on serial. See the guide, section (g).
 
 How this kit was made, for the record:
 
-- Every line of kit code comes from AIPI's public Apache 2.0 source
-  tree or was written for this kit. AIPI's release binary was never
-  decompiled, disassembled, or reverse-engineered.
+- Every line of code this kit adds or changes comes from AIPI's
+  public Apache 2.0 source tree or was written for this kit.
+  AIPI's release binary was never decompiled, disassembled, or
+  reverse-engineered, and no code or logic was taken from it — the
+  only examination of the stock firmware is the inspection listed
+  in the next bullet.
 - The stock firmware was examined only in these ways: (i) hash
   comparison of its parts against local builds; (ii) reading its
   embedded version strings — which is how the ESP-IDF v6.1
