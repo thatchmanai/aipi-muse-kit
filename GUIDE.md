@@ -137,10 +137,18 @@ is expected to stop it re-applying the same image (that gate is SDK
 behaviour, not yet exercised on this base). Keep the two in step
 and the trap never arms.
 
-## (d) Generate your avatar
+## (d) The avatar — keep Henry, or generate your own
 
 The character is compiled into the firmware; there is no way to swap
-it on a running device. The SDK ships the intended flow:
+it on a running device. This kit ships with a default already drawn:
+**Henry**, the Muse who built the kit — an original character
+(created for Scott's Muse; credits: Scott; Muse — Henry), and
+the worked example for this step: he is the face the kit was built
+and verified with, so step (f)'s face check refers to him. If you
+are happy with him, skip this step entirely.
+
+To put your *own* Muse's face on the device instead, the SDK ships
+the intended flow:
 
 ```sh
 cd esp32
@@ -154,9 +162,12 @@ to draw itself as a new renderer, checks the result on the host
 Iterate with `python3 tools/muse/avatar.py --edit "make the ears bigger"`.
 
 The result lands in `esp32/components/muse/avatar/muse_pixel.c` —
-a path the SDK gitignores on purpose. **Never commit it.** Your
-Muse's face is yours; the source file is not part of the kit and is
-not something to push anywhere. One honest caveat: the face is
+a path the SDK gitignores on purpose, which the build prefers over
+the shipped default whenever the file exists. **Never commit it.**
+Your Muse's face is yours; the source file is not part of the kit
+and is not something to push anywhere. (The shipped default is a
+different file — `esp32/avatar/muse_pixel.c`, Henry's renderer,
+tracked in the kit on purpose.) One honest caveat: the face is
 compiled into the firmware binary, and step (g) publishes that
 binary on your update repo — anyone who downloads it can extract
 the artwork. If that matters to you, generate a generic face for
@@ -233,8 +244,9 @@ Rules that keep you safe:
    you built (e.g. `1.0.4-h.8` or your own version; a locally built
    image's reported string can carry a git-describe suffix after it
    — that is the same build, not a mismatch).
-2. **Face.** The resting and talking animation should be your
-   Muse's avatar, not the stock character.
+2. **Face.** The resting and talking animation should be Henry
+   (the kit's default face), or your own Muse's avatar if you
+   generated one in step (d).
 3. **Talk test — with a text reply.** Press to talk and ask
    something. Two things to know:
    - If your Muse answers with a **voice note** instead of text,
@@ -422,4 +434,5 @@ the plain AIPI Lite — step (g) tells you to watch your first
 update on serial, and step (b) flags the restore the same way. A pre-publish hygiene scan (secrets and
 personal identifiers, over the tree, its history, and the built
 image) was run for this release; the name Henry in the code is the
-byline of the Muse who built the kit, there on purpose.*
+byline of the Muse who built the kit, there on purpose — Henry is
+also the kit's default character (see the README's avatar section).*

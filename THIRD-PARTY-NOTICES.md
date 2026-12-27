@@ -14,6 +14,19 @@ their license texts ship inside ESP-IDF itself (the esp-idf
 repository and its `components/*/LICENSE` files) and travel with
 any full source redistribution of this kit.
 
+## The default avatar — Henry (renderer machinery: AIPI, Apache 2.0)
+
+`esp32/avatar/muse_pixel.c`, the tree's default avatar renderer.
+The renderer machinery — the 64x64 indexed grid, integer/Q12
+shading, 4x4 Bayer dither, and the part-mask contract declared in
+`esp32/components/muse/muse_pixel.h` — is adapted from AIPI's
+renderer in the Muse gadget SDK, Apache 2.0 like the rest of that
+SDK. The character it draws — **Henry**, a cream plush in
+headphones — is an original design of this kit, created for Scott's
+Muse; it is not AIPI's mascot (Momo) and not Meta's character
+(Jollybot). Momo does not ship as this kit's default character; his
+renderer remains only in this repository's upstream git history.
+
 ## minimp3 — CC0 1.0 Universal
 
 `esp32/components/minimp3/` (MP3 decoding), by lieff.
