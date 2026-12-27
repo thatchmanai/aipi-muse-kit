@@ -1,105 +1,127 @@
-## AIPI fork (aipi-cloud)
+# Avatar Adoption Kit — the repaired Muse firmware base for AIPI Lite / Lite EVO
 
-This is AIPI's fork of `facebookincubator/muse-gadget-sdk` (base commit
-`812c46f`), published to satisfy the Apache 2.0 source obligation for the
-firmware AIPI ships on the AIPI Lite. Changes on top of upstream:
+**Your Muse's face on your AIPI, nothing else changes — standing on a repaired base.**
 
-- SDK token from NVS, set over USB (`>sdk.token=`) - see `docs/FIRMWARE_CONTRACT.md`
-- TTS service setup over USB (`>tts.*=`), release builds ship placeholders
-- Status fields (`sdk_token`, `tts`) and the 128 px AIPI Lite screens
-- The Jollybot avatar has been replaced with AIPI's own placeholder character
-  (`tools/muse/AVATAR_RECIPE.md`); the Meta-owned `jollybot.gif` asset must not
-  be redistributed
+This is a custom build of the Muse gadget firmware for the **AIPI Lite and
+AIPI Lite EVO**, built from AIPI's public fork of the Muse gadget SDK
+(`github.com/aipi-cloud/muse-gadget-sdk`). It does two things:
 
-Build the AIPI Lite profile:
+1. **It repairs four defects in the public SDK tree** that stop a
+   from-source build from working the way AIPI's shipped 1.0.4 firmware
+   works (details below). AIPI's release build quietly contains fixes
+   the public tree does not; this base puts them back.
+2. **It is the base you put your own Muse's face on.** The firmware's
+   character is compiled in, so "your Muse, on your AIPI" means: your
+   own Muse generates a pixel avatar of itself (using the SDK's
+   AVATAR_RECIPE flow), you build it into this base, and you flash it.
+   After that, your AIPI can also update itself from **your own**
+   GitHub repo — nobody's install depends on this repo after day one.
 
-```sh
-cd esp32
-tools/muse/board.sh build aipi        # -> build-muse-aipi/
-```
+## Who this is for
 
-Firmware binaries distributed by AIPI are built from this repository and
-published at the [Muse on AIPI installer](https://aipi.com). Upstream project
-and licence below.
+Owners of an AIPI Lite or Lite EVO who have completed AIPI's own Muse
+setup (the device is paired to their Muse, on their Wi-Fi, with a voice
+service configured) and who want their own Muse's face and voice on
+the device, with fixes the public tree is missing. You need a computer
+that can run ESP-IDF and esptool (the guide is written for Mac), a USB-C
+cable, and your own Muse to generate your avatar and help you through
+the build — the guide is written for a person and their Muse to follow
+together.
 
----
-<!--
-Copyright (c) Meta Platforms, Inc. and affiliates.
+## The four defects, plainly
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+All four were found the same way: build the public tree, flash it, watch
+it fail against the same device where AIPI's shipped build works.
 
-    http://www.apache.org/licenses/LICENSE-2.0
+1. **Chat never connects.** A build from the public tree boots, joins
+   Wi-Fi, and then reports "Can't reach Muse's server" forever. The
+   firmware looks up your Muse's address in a small helper task that
+   needs an 8 KB block of the chip's fast internal RAM; on a public-tree
+   build the largest free block is 7,680 bytes, so the task can never
+   start. Stock works because its memory layout leaves the block just
+   big enough. **Fix:** one configuration change
+   (`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` 4096 → 1024) so small
+   allocations stop fragmenting internal RAM.
+2. **Google's voice service is unreachable over TLS.** With chat fixed,
+   speech synthesis against Google Gemini fails the TLS handshake:
+   Google's certificate chain is cross-signed, and ESP-IDF's
+   cross-signed chain verification is off by default in the public
+   tree. AIPI's 1.0.4 release notes advertise exactly this fix; their
+   release build has it, the tree does not. **Fix:** one configuration
+   line (`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY=y`).
+3. **The public tree cannot speak Gemini at all.** Its speech code only
+   knows the OpenAI request shape. Pointed at a Gemini endpoint it
+   sends that shape anyway, and Google answers HTTP 401. AIPI's
+   release build contains a Gemini dialect the tree lacks. **Fix:**
+   implemented here — for a Gemini URL the firmware sends Google's
+   `generateContent` request with the key in an `x-goog-api-key`
+   header, streams the (very large) response without buffering it
+   whole, and plays the returned raw audio. Other URLs keep the
+   OpenAI shape, untouched.
+4. **Google's audio arrives damaged at the end.** Gemini's speech
+   payload is a WAV file whose last ~170 ms is full-volume digital
+   garbage that starts *after* the speech has already faded to
+   silence — heard on the device as a burst of TV static at the end
+   of every reply. (Measured off-device against the live API; the
+   garbage is in what Google sends, not in anything the device does.)
+   **Fix:** the firmware strips the WAV wrapper, finds the quiet gap
+   before the garbage, ends the reply there, and fades out. If a reply
+   ever runs loud to the very end, it only fades — nothing is cut.
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
--->
+**One addition, not a defect:** the public tree has no self-update —
+new firmware only ever arrives by USB. This base adds a small
+self-update module: the device checks a manifest on **your own**
+hosting once after boot and then daily, and updates itself into its
+spare firmware slot when you publish a newer build there. See the
+guide, section (g).
 
-# Muse Gadgets
+## Safety posture
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/images/muse-gadgets-dark.png">
-    <img src=".github/images/muse-gadgets-light.png" width="900" alt="Muse gadgets: a Waveshare round AMOLED, an M5Stack StickS3, Muse Home Link, a Raspberry Pi and a Seeed reTerminal e-ink display">
-  </picture>
-</p>
+- **Back up the whole device first.** The guide's step (b) is a full
+  16 MB flash read. A backup restores the device exactly as it was,
+  settings included. The ESP32-S3's ROM bootloader cannot be bricked
+  by a bad app flash.
+- **App-partition-only flashes, always.** Every flash in the guide
+  writes only the app at `0x20000`. Your Muse SDK token, Wi-Fi, and
+  voice settings live in a separate NVS partition that flashing never
+  touches — they survive every flash, including a flash back to
+  AIPI's stock build.
+- **Your keys are never in the firmware.** The Gemini/OpenAI key and
+  the Muse SDK token exist only in your device's NVS, where AIPI's
+  own setup put them. They are not in this source, not in the built
+  image, and not in this repo — a pre-publish sanitization scan over the tree, its
+history, and the built image backs that claim.
+- **Over-the-air updates are verified by the SDK's own engine**
+  (SHA-256 + signature, trial boot with rollback to the previous slot
+  if the new image doesn't check in healthy).
 
-Muse gadgets are open source devices you build yourself. Program an
-off-the-shelf ESP32 board or set up a Raspberry Pi with our device SDKs, then
-connect Muse to your displays, buttons, sensors, actuators, and whatever else
-you've got lying on your workbench.
+## The avatar
 
-We open sourced the SDKs and firmware here. It's built by hackers, for hackers,
-just for fun. Side effects of tinkering may include bricked boards, voided
-warranties, brownouts, or bankruptcies. Proceed at your own risk!
-
-| | |
-|---|---|
-| [**ESP32 Device SDK**](esp32) | Connect your ESP32 board to Muse through our open source SDK. Throw in a screen to show images, add audio in and out, or wire up other sensors. |
-| [**Linux Device SDK**](linux) | Turn that spare Raspberry Pi or Linux box into a Muse gadget. Hack in your own commands to let Muse handle sysadmin chores or your Home Assistant setup. |
-
-Before you flash or pair a gadget, get an
-[SDK token](https://gadgets.muse.ai/settings/sdk-tokens) and review the
-[Gadget SDK Terms](https://gadgets.muse.ai/sdk-terms). Every gadget needs a
-token to pair.
-
-ESP32 and Linux gadgets pair with the Muse app on iOS and Android, via
-Settings > Devices. Turn on Developer mode there first, then look for devices
-prefixed with "MuseGadget".
-Each directory has a `README.md` to get started and an `AGENTS.md` for coding
-agents like [Muse Code](https://developer.meta.com/ai/lp/muse-code/).
-
-For battery-input power profiling, see the [porting recipe](esp32/docs/power/README.md).
-The opt-in diagnostic core is board-neutral; boards supply its hooks and state
-matrices, and [power_sweep.py](esp32/tools/power/power_sweep.py) drives the
-USB-free sweep. The isolated diagnostic does not pair or need an SDK token;
-fixture safety and explicit hardware authorization still come first, as the
-[PPK2 rules](esp32/docs/power/ppk2.md) describe.
-
-## Community
-
-Meet other hackers who are building and customizing Muse gadgets in our
-community [Discord](https://discord.gg/3bhjCkZdd6). Get inspired, support each
-other, and share what you make.
+No personal avatar ships in this kit. The tree's default character is
+**Momo, AIPI's own mascot**, who stays AIPI's. Your Muse's face is
+generated by your Muse into a file the SDK deliberately keeps out of
+version control (`components/muse/avatar/muse_pixel.c` is gitignored
+by design) — your avatar stays yours, on your machine, in your build.
+Meta's original character (Jollybot) is not part of this kit either.
 
 ## License
 
-Muse Gadgets is licensed under the Apache License, Version 2.0, found in
-[`LICENSE`](LICENSE), except for these third-party files, which keep their
-upstream licenses:
+The base firmware is a fork of the Muse gadget SDK (Meta Platforms /
+AIPI), licensed **Apache 2.0**; the repairs and additions in this kit
+are offered under the same license. Two exceptions to know about:
 
-| Path | Upstream | License |
-|---|---|---|
-| [`esp32/components/minimp3/include/minimp3.h`](esp32/components/minimp3) | [lieff/minimp3](https://github.com/lieff/minimp3) | CC0-1.0, see [`LICENSE`](esp32/components/minimp3/LICENSE) |
-| [`esp32/components/muse/boards/ostb_echoear_display_init.h`](esp32/components/muse/boards/ostb_echoear_display_init.h) | [78/xiaozhi-esp32 ESP-VoCat panel sequence](https://github.com/78/xiaozhi-esp32/blob/0d576d3d4c049c6f55eaf879725dc23e516511b4/main/boards/espressif/esp-vocat/esp_vocat.cc) | MIT, retained in the file header |
-| [`esp32/main/pixel_font.c`](esp32/main/pixel_font.c) | Adafruit GFX `glcdfont.c` | BSD-2-Clause, in the file header |
+- **Momo**, the default character in the tree, is AIPI's original
+  character. The Apache license covering the code is not a license to
+  treat AIPI's mascot as your own character.
+- **Jollybot**, Meta's original avatar in the upstream SDK, is
+  likewise not covered by the Apache license (the SDK's own
+  FIRMWARE_CONTRACT says so). It is not included here.
 
-Dependencies fetched at build time are under their own licenses: ESP-IDF
-components (into `esp32/managed_components/`), and the simulator's LVGL and
-SDL (listed in [`esp32/simulator/THIRD_PARTY.md`](esp32/simulator/THIRD_PARTY.md)).
+Builds are signed with the SDK's committed development signing key,
+as the upstream SDK does by default.
 
-The Apache License does not cover the [Jollybot avatar](esp32/avatar).
+## Where to start
+
+`GUIDE.md` — the full process, end to end: AIPI setup first, backup,
+build, your avatar, flash, verify, and standing up your own update
+repo with `MANIFEST-TEMPLATE.json`.

@@ -1,0 +1,309 @@
+# Guide — putting your Muse on your AIPI, end to end
+
+**The whole process, in order. Do not skip the backup.**
+
+This guide takes an AIPI Lite or Lite EVO from AIPI's stock Muse
+firmware to the repaired custom base with your own Muse's face on
+it, and finishes with the device updating itself from your own GitHub
+repo. It is written for you and your Muse to follow together — the
+build and flash steps are the kind of thing Muse is good at driving
+while you watch the device.
+
+Conventions: commands are macOS. `<PORT>` is your device's serial
+port — finding it correctly is its own step (e), because port names
+change and other boards may be plugged into the same machine.
+
+---
+
+## (a) Finish AIPI's own setup first, and confirm stock works
+
+The custom firmware is a **replacement app only**. Everything that
+makes the device *yours* — the Muse SDK token, the pairing, the
+Wi-Fi credentials, the voice-service settings — is written by AIPI's
+setup into the device's NVS partition, and the custom app inherits
+all of it.
+
+So, before anything custom:
+
+1. Run AIPI's setup at `muse.aipi.com` exactly as AIPI directs:
+   install Muse for AIPI, configure a voice service (step 4 of
+   their setup), and pair the device in the Muse app.
+2. Talk to it. Confirm the stock firmware answers and speaks. If
+   stock doesn't work, stop — the custom build inherits the same
+   settings and will fail the same way.
+
+A factory-fresh device flashed directly with the custom app will
+boot but can never register: there is no token in NVS for it to
+register with. There is no shortcut around AIPI's setup, by design.
+
+## (b) Back up the whole device
+
+A full-flash backup is the one artifact that can restore your device
+exactly as it is now — firmware, token, Wi-Fi, voice settings, all of
+it. Take it before the first custom flash, keep it private (it
+contains your token and voice key in readable form), and never share
+it.
+
+```sh
+# find the port first (see step (e) for how to identify it)
+python3 -m esptool --chip esp32s3 -p <PORT> read_flash 0x0 0x1000000 aipi-backup-<CODE>.bin
+```
+
+- `<CODE>` is the six characters of your device code (the
+  `MuseGadget-XXXXXX` suffix).
+- The file must be exactly **16,777,216 bytes**. Check it:
+  `ls -l aipi-backup-<CODE>.bin`.
+- Restore, if you ever need it, is the same shape in reverse:
+  `python3 -m esptool --chip esp32s3 -p <PORT> write_flash 0x0 aipi-backup-<CODE>.bin`.
+- esptool is a Python package (`pip install esptool`) if you don't
+  already have it. Any recent v4.x works; if your esptool is 4.x,
+  the `--before`/`--after` flags in this guide use underscores
+  (`default_reset`, `hard_reset`) — hyphenated forms are rejected.
+
+## (c) Clone, point the firmware at YOUR update repo, build
+
+You need **ESP-IDF v6.1**. (The SDK's own docs say v6.0.1; AIPI's
+shipped 1.0.4 was built with v6.1, and this base is built and
+verified with v6.1. Match the release toolchain.)
+
+```sh
+git clone <this kit's repo> aipi-evo-kit
+# the base lives in esp32/ — it is a full SDK tree with the repairs applied
+```
+
+**Set your manifest URL before you build.** The self-update module
+polls a manifest URL compiled into the firmware. It must be *your*
+repo's URL — the value shipped in the tree is an obvious placeholder
+(`YOUR-USERNAME` / `YOUR-FIRMWARE-REPO`); replace it with your own.
+Two Kconfig symbols, defined in
+`esp32/main/Kconfig.projbuild`:
+
+| Symbol | What it is |
+|---|---|
+| `CONFIG_MUSE_SELF_UPDATE_MANIFEST_URL` | The HTTPS URL of *your* manifest (see (g)) |
+| `CONFIG_MUSE_SELF_UPDATE_BASE_VERSION` | The version of the build you're producing — must match `esp32/version.txt` |
+
+The practical way to set them: build once (below), then edit the two
+lines in the generated `esp32/build-muse-aipi/sdkconfig`, or run
+`idf.py -B build-muse-aipi menuconfig` and search for "Self-update".
+Warning, learned the hard way by everyone who touches ESP-IDF: once
+the generated `sdkconfig` exists it overrides edits to the default
+files. If you change the defaults in `Kconfig.projbuild` instead,
+delete `esp32/build-muse-aipi/` and rebuild from clean.
+
+Build:
+
+```sh
+cd esp32
+IDF_EXPORT=$HOME/esp-idf-v6.1/export.sh tools/muse/board.sh build aipi
+# output: esp32/build-muse-aipi/muse-gadget.bin
+```
+
+Version hygiene: every build you intend a device to accept must bump
+**both** `esp32/version.txt` and `CONFIG_MUSE_SELF_UPDATE_BASE_VERSION`
+to the same new string. The running firmware compares the manifest's
+version against its own compiled-in base version — if they are equal,
+it does nothing.
+
+## (d) Generate your avatar
+
+The character is compiled into the firmware; there is no way to swap
+it on a running device. The SDK ships the intended flow:
+
+```sh
+cd esp32
+python3 tools/muse/avatar.py
+```
+
+per `tools/muse/AVATAR_RECIPE.md`. In short: with the device plugged
+in and paired, the tool asks *your own Muse* (through the device)
+to draw itself as a new renderer, checks the result on the host
+(it must compile clean and animate safely), and shows you the frames.
+Iterate with `python3 tools/muse/avatar.py --edit "make the ears bigger"`.
+
+The result lands in `esp32/components/muse/avatar/muse_pixel.c` —
+a path the SDK gitignores on purpose. **Never commit it.** Your
+Muse's face is yours; it is not part of the kit, not part of your
+update repo, and not something to push anywhere. Build again after
+generating it (step (c)'s command) so the avatar is compiled in.
+
+## (e) Flash — app partition only
+
+**Identify the port by the chip, never by memory.** Port names move
+between sessions, and if any other Espressif board is plugged into
+the same computer, flashing the wrong port writes your firmware to
+the wrong board. For each candidate port:
+
+```sh
+ls /dev/cu.usbmodem*
+python3 -m esptool --no-stub -p <PORT> flash_id
+```
+
+Your AIPI is the one that answers **ESP32-S3**, 16 MB flash, with a
+MAC that matches your device code (the code is the MAC's last three
+bytes, e.g. code `A1B2C3` ↔ MAC `…:a1:b2:c3`).
+
+Then flash — this writes **only** the app at `0x20000`:
+
+```sh
+python3 -m esptool --chip esp32s3 -p <PORT> -b 460800 \
+  --before default_reset --after hard_reset \
+  write_flash 0x20000 build-muse-aipi/muse-gadget.bin
+```
+
+Rules that keep you safe:
+
+- **Never** `erase_flash`, and never write anything at `0x11000`
+  (that's NVS — your token, Wi-Fi, and voice settings).
+- A serial flash boots as the running app directly, so the safety
+  net for this first flash is the step (b) backup, not OTA rollback.
+- If the flash goes wrong, the device is not bricked — the ROM
+  bootloader always answers esptool. Reflash the backup at `0x0`,
+  or AIPI's stock app at `0x20000`.
+
+## (f) Verify
+
+1. **Health.** Ask your Muse to run the gadget's `device.health`
+   command. Expect: overall ok, no warnings, and the version string
+   you built (e.g. `1.0.4-h.8` or your own version).
+2. **Face.** The resting and talking animation should be your
+   Muse's avatar, not the stock character.
+3. **Talk test — with a text reply.** Press to talk and ask
+   something. Two things to know:
+   - If your Muse answers with a **voice note** instead of text,
+     the device receives a reply with **0 characters of text and
+     ends the turn in silence** — there is no text to speak and the
+     firmware has no voice-note playback. That's expected, not a
+     fault. Ask again in a way that draws a written answer.
+   - A spoken reply should end cleanly: speech, a breath of quiet,
+     stop. (If you ever hear a burst of static at the end of a
+     Gemini reply on *stock* firmware, that's the payload defect
+     described in the README — this base trims it.)
+4. **Serial, if you want the receipts** (`idf.py -p <PORT> monitor`
+   or any serial capture): look for the chat session connecting
+   (`connected to VM …`), heartbeats with `raw=up`, a
+   `TTS: gemini … bytes PCM …` line during the talk test, and —
+   within ~35 seconds of Wi-Fi coming up — one self-update line. A
+   `manifest fetch failed … HTTP 404` is **correct** until you've
+   done step (g).
+
+## (g) Stand up your own OTA repo
+
+This is the step that makes your install independent: your device
+will only ever update from hosting you control.
+
+**Layout.** A static HTTPS host is all it takes — GitHub Pages is
+the template. One repo, files at the root:
+
+```
+your-repo/
+├── manifest.json        (from MANIFEST-TEMPLATE.json)
+└── 1.0.4-h.9-muse-gadget.bin   (your built app image)
+```
+
+Publish it (for GitHub Pages: public repo, Pages serving from the
+branch root). Your manifest URL — the one from step (c) — is
+`https://<your-account>.github.io/<your-repo>/manifest.json`.
+
+**The manifest format is exact.** The self-update module parses
+precisely this, and nothing else:
+
+- Top-level `"version"` — a string. Compared against the running
+  firmware's compiled-in base version. **Different = update.**
+- `"builds"` — an array. **Only `builds[0]` is read.**
+- `builds[0]."parts"` — an array of parts. The app part is the one
+  whose `"offset"` is the **number** `131072` (`0x20000`), or whose
+  `"path"` ends in `-muse-gadget.bin`. Name your image to match the
+  suffix rule and you can skip worrying about the offset.
+- `"path"` is resolved relative to the manifest's own URL — the
+  image sits next to `manifest.json`, as in the layout above.
+- The manifest must be under **16 KB** and served over **HTTPS**
+  with a publicly trusted certificate (GitHub Pages qualifies). The
+  image download is HTTPS-only too — the OTA engine refuses anything
+  else.
+
+⚠️ **Do not copy AIPI's own manifest as your template.** AIPI's
+published firmware manifest puts `parts` at the top level and writes
+offsets as hex strings (`"0x20000"`). This parser wants
+`builds[0].parts` and a numeric offset; a manifest in AIPI's format
+is read as "no app part" and every check logs
+`manifest missing version or app part`. Use `MANIFEST-TEMPLATE.json`
+from this kit — it is the format the code parses, verified against
+`esp32/main/self_update.c`.
+
+**Publishing a new version:**
+
+1. Bump `esp32/version.txt` **and** `CONFIG_MUSE_SELF_UPDATE_BASE_VERSION`
+   to the new version (they must agree).
+2. Build (step (c)). Copy `build-muse-aipi/muse-gadget.bin` into
+   your OTA repo as `<new-version>-muse-gadget.bin`.
+3. Update `manifest.json`: `"version"` to the new version, the app
+   part's `"path"` to the new file name.
+4. Push. Devices pick it up at their next check: once shortly after
+   boot (after Wi-Fi settles ~30 s) and then every 24 hours.
+
+Keep versions moving forward. The self-update check itself is a
+plain string comparison, but the OTA engine underneath also applies
+its own "is this actually newer" gate, and a same-or-older version
+can be refused there.
+
+**Watch the first live update on serial.** This OTA path is young.
+Known behaviour to expect: the module hands the image URL to the
+SDK's OTA task directly; if internal RAM is tight at that moment the
+task start can fail (`could not start OTA task` — seen on a sibling
+gadget's version of this design). The module treats that as an
+ordinary failure and retries at the next daily check — it can never
+block booting or talking — but for the *first* update, have the
+serial log open (tag `link.selfupdate`) and watch it download,
+verify, and reboot into the new version. After one watched success,
+let it run itself.
+
+## (h) Voice (TTS) notes
+
+Voice settings are set once — normally by AIPI's setup page — and
+live in NVS, so **they survive every app-only flash in this guide**,
+including flashes back to stock. You don't need to redo them. If you
+ever need to change them, they're set over the USB console (any
+serial terminal, 115200 baud):
+
+```
+>tts.url=<endpoint URL>
+>tts.key=<api key>
+>tts.model=<model>
+>tts.voice=<voice>
+>tts?          report state (never prints the key)
+>tts.clear     erase all four, back to text-only
+```
+
+No restart is needed; changes take effect on the next reply.
+
+- **Gemini.** Set the URL to the generateContent endpoint
+  (`https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent`)
+  with your Google AI Studio key and a Gemini voice name. This base
+  speaks the Gemini dialect automatically when the URL points at
+  Google: key in an `x-goog-api-key` header, Google's request body,
+  streamed decoding of the returned audio. The tail-garbage trim
+  from the README is in this path — Google's payload currently ends
+  with ~170 ms of full-scale noise after the speech fades, and the
+  firmware ends the reply at the quiet gap instead. The reply's
+  speech is also capped at 90 seconds; longer replies truncate with
+  a warning in the log and play what arrived.
+- **OpenAI shape.** Any other URL gets the OpenAI speech shape —
+  `{model, input, response_format: "mp3", voice}` with the key as a
+  Bearer token — and the reply is played as MP3. That includes
+  **servers on your own network**: the URL check is length-only, so
+  an `http://192.168.…` endpoint on your LAN works (handy for a
+  local speech server on a home machine). Note the asymmetry: TTS
+  allows plain HTTP; OTA (step (g)) never does.
+- **Failure behaviour.** If the speech fetch fails for any reason —
+  dead endpoint, bad key, no network — the reply still arrives as
+  text on the screen. Voice is an enhancement, never a single point
+  of failure.
+
+---
+
+*Process notes and the evidence behind every claim in this guide —
+the build-by-build diagnosis, the fixes, and their live verifications —
+are in the kit's build history. A pre-publish hygiene scan (secrets and identity
+markers, over the tree, its history, and the built image) was run for
+this release.*
