@@ -1,28 +1,38 @@
 /*
- * Momo - the AIPI mascot.
+ * Henry - Scott's Muse, as a plush.
  *
- * AIPI original character, not derived from Meta's Jollybot.
+ * Henry's own avatar from the Muse app, redrawn as pixel art for this
+ * board: not derived from Meta's Jollybot or AIPI's Momo (the renderer
+ * machinery below is adapted from AIPI's Momo renderer, same contract).
  *
- * Shape: a soft rice-cake / cloud blob, 35 px wide and 43 px tall on the 64x64
- * grid, centred at x = 32 with its hem at y ~ 56.5. The bottom edge closes in
- * three gentle scallops; there are no ears, horns, antennae or tail. Two round
- * nub paws sit at its sides, and a single teal cowlick (the only brand colour)
- * curls up from the crown and sways with the body.
+ * Shape: a round cream plush, 35 px wide and 43 px tall on the 64x64 grid,
+ * centred at x = 32 with its hem at y ~ 56.5. The underside is flat, the
+ * base shading deepens so the form carries weight, and two oval feet
+ * plant at the base on the contact shadow; two round nub paws sit at its
+ * sides. A pale,
+ * smooth face panel (a rounded rectangle) sits on the front of the head,
+ * and over it all a pair of beige over-ear headphones: a padded band
+ * arcing over the crown and two big ear cups at the sides of the head,
+ * swaying a pixel with the body.
  *
- * Colours: 1 px warm-brown ink outline #4A3428, cream body in three tones -
- * #D9C4A3 shade, #F2E3C9 mid, #FFF8EC light - deep-brown bean eyes #3A2418
- * with a white sparkle, coral blush #FF9E8A, a small dark mouth, and the teal
- * cowlick #2FB8A6.
+ * Colours: 1 px warm-brown ink outline #4A3428, cream fur in three tones -
+ * #D9C4A3 shade, #F2E3C9 mid, #FFF8EC light - face panel #FAEED6,
+ * deep-brown bean eyes #3A2418 with a white sparkle, coral blush #FF9E8A,
+ * a small dark mouth, and the headphones in tan leather: #DCC09A light,
+ * #C3A173 mid, #8F6C42 dark.
  *
- * Personality: a calm, slightly clumsy little mochi that likes being petted.
- * It bobs when it breathes, leans in when it listens, taps its chin when it
- * thinks, bounces when it talks and squints with joy when it is petted.
+ * Personality: a calm, attentive little plush who is always listening.
+ * It bobs when it breathes, leans in when it listens, taps its chin when
+ * it thinks, bounces when it talks and squints with joy when it is
+ * petted.
  *
  * Rendering is the AIPI contract (components/muse/muse_pixel.h): a 64x64
- * indexed grid, integer/Q12 shading with a 4x4 Bayer dither, a part mask for
- * the 1 px silhouette, and a host-side nearest-neighbour blow-up. No dynamic
- * memory; every table is static and every per-pixel loop is pure integer.
+ * indexed grid, integer/Q12 shading with a 4x4 Bayer dither, a part mask
+ * for the 1 px silhouette, and a host-side nearest-neighbour blow-up. No
+ * dynamic memory; every table is static and every per-pixel loop is pure
+ * integer.
  */
+/* Modified by the Avatar Adoption Kit (2026): this file differs from the upstream SDK - see the kit README for the itemized changes. */
 
 #include "muse_pixel.h"
 
@@ -37,24 +47,27 @@
 #define ONE 4096 /* Q12 unity */
 
 /* ---------------------------------------------------------------------------
- * Palette: 23 roles, index 0 is the black backdrop.
+ * Palette: 25 roles, index 0 is the black backdrop.
  * ------------------------------------------------------------------------- */
 
 enum {
     C_BG = 0,
     C_OUT,      /* warm brown ink */
     C_SHADOW,   /* floor contact shadow */
-    C_BODY_D,   /* cream, shade */
-    C_BODY_M,   /* cream, mid */
-    C_BODY_L,   /* cream, light */
+    C_BODY_D,   /* cream fur, shade */
+    C_BODY_XD,  /* cream fur, deep base shade */
+    C_BODY_M,   /* cream fur, mid */
+    C_BODY_L,   /* cream fur, light */
+    C_FACE,     /* pale face panel */
     C_EYE,      /* deep brown */
     C_EYE_HI,   /* white sparkle */
     C_BLUSH,
     C_BLUSH_D,
     C_MOUTH,
     C_TONGUE,
-    C_TEAL,     /* cowlick */
-    C_TEAL_D,
+    C_HP_L,     /* headphone tan, light */
+    C_HP_M,     /* headphone tan, mid */
+    C_HP_D,     /* headphone tan, dark */
     C_GLOW0,    /* per-mode glow ramp (scheme) */
     C_GLOW1,
     C_GLOW2,
@@ -86,16 +99,19 @@ static const uint32_t FIXED_HEX[C_COUNT] = {
     [C_OUT] = 0x4a3428,
     [C_SHADOW] = 0x1c1310,
     [C_BODY_D] = 0xd9c4a3,
+    [C_BODY_XD] = 0xbd9663,
     [C_BODY_M] = 0xf2e3c9,
     [C_BODY_L] = 0xfff8ec,
+    [C_FACE] = 0xfaeed6,
     [C_EYE] = 0x3a2418,
     [C_EYE_HI] = 0xffffff,
     [C_BLUSH] = 0xff9e8a,
     [C_BLUSH_D] = 0xe07a70,
     [C_MOUTH] = 0x4a2a20,
     [C_TONGUE] = 0xe2696b,
-    [C_TEAL] = 0x2fb8a6,
-    [C_TEAL_D] = 0x1d8a7b,
+    [C_HP_L] = 0xdcc09a,
+    [C_HP_M] = 0xc3a173,
+    [C_HP_D] = 0x8f6c42,
     [C_SPARK] = 0xfff6e2,
     [C_HEART] = 0xff7e8c,
     [C_WHITE] = 0xffffff,
@@ -114,7 +130,7 @@ static const uint8_t BAYER[4][4] = {
 };
 
 static uint8_t s_fb[W * H];
-static uint8_t s_mask[W * H]; /* 1 body, 2 paw, 3 cowlick */
+static uint8_t s_mask[W * H]; /* 1 body, 2 paw/foot, 4 ear cup, 5 headband */
 
 static uint16_t to565(uint32_t c)
 {
@@ -279,7 +295,7 @@ static void stamp(int x, int y, const uint8_t *rows, int n, uint8_t c)
 }
 
 /* ---------------------------------------------------------------------------
- * The body: one superellipse-ish blob with a scalloped hem, shaded from a
+ * The body: one superellipse-ish blob with a flat hem, shaded from a
  * fake surface normal with a Bayer dither, plus the mode's dithered aura.
  * ------------------------------------------------------------------------- */
 
@@ -287,7 +303,7 @@ static void stamp(int x, int y, const uint8_t *rows, int n, uint8_t c)
 #define BODY_CY 36
 #define BODY_RX 16
 #define BODY_RY 18
-#define BODY_FLOOR 54 /* ellipse bottom; the scallops hang 2 px below */
+#define BODY_FLOOR 54 /* ellipse bottom; the flat hem sits 1 px below */
 
 static int s_hem[W]; /* extra pixels added under the ellipse, per column */
 static int s_lx[W];
@@ -296,19 +312,16 @@ static int s_u2[W]; /* (dx/rx)^2 in Q12, per column */
 
 static void build_hem(int cx)
 {
+    /*
+     * A flat plush base: a constant 1 px extension across the middle, so
+     * the underside is one straight line the feet plant on. The first
+     * version waved this edge with a sine (0..2 px scallops), which read
+     * as a ghost's sheet tail no matter what sat on top of it.
+     */
     for (int x = 0; x < W; x++) {
         int ax = x - cx;
         if (ax < 0) ax = -ax;
-        if (ax >= 14) {
-            s_hem[x] = 0;
-            continue;
-        }
-        int ph = ((int)((x - cx) * (65536.0f / 10.0f)) + 16384) & 0xffff;
-        int w = 256 + ((qsin16(ph) * 460) >> 15); /* Q8 px, 0..2 */
-        if (w < 0) w = 0;
-        int taper = 14 - ax;
-        if (taper > 5) taper = 5;
-        s_hem[x] = (w * taper / 5) >> 8;
+        s_hem[x] = ax <= 12 ? 1 : 0;
     }
 }
 
@@ -363,14 +376,22 @@ static void draw_body(int cx, int cy, int rx, int ry, int aura)
                 lit += (((x * 37 + y * 17) & 31) - 16) * 3;
                 int d = (BAYER[y & 3][x & 3] - 8) * 58;
                 int l = lit + d;
+                if (dy > ry - 7) {
+                    /* Grounding: the last rows fall off fast, into the
+                       deep base tone, so the plush sits with weight
+                       instead of fading out pale like a sheet. */
+                    l -= (dy - (ry - 7)) * 300;
+                }
 
                 uint8_t c;
                 if (l > 520) {
                     c = C_BODY_L;
                 } else if (l > -3900) {
                     c = C_BODY_M;
-                } else {
+                } else if (l > -5700) {
                     c = C_BODY_D;
+                } else {
+                    c = C_BODY_XD;
                 }
                 row[x] = c;
                 mrow[x] = 1;
@@ -507,23 +528,165 @@ static void draw_paw_front(int cx, int cy, int r)
     mask_disc(cx, cy, r, 2);
 }
 
-/* A four-pixel teal cowlick that curls to the right; `sway` is in pixels. */
-static void draw_cowlick(int bx, int top, int sway)
-{
-    static const uint8_t L[8] = { 4, 3, 2, 2, 1, 1, 1, 1 };
-    static const uint8_t R[8] = { 5, 5, 4, 3, 2, 2, 2, 2 };
+/* ---------------------------------------------------------------------------
+ * Headphones: a padded band arcing over the crown between two ear cups.
+ * Both are mask parts, so the outline pass inks around them and they read
+ * as sitting on the head. `sway` shifts the band a pixel with the body.
+ * ------------------------------------------------------------------------- */
 
-    for (int j = 0; j < 8; j++) {
-        int sh = (sway * (7 - j)) / 7;
-        int y = top + j;
-        for (int i = L[j]; i <= R[j]; i++) {
-            int x = bx + i + sh;
-            if (x < 0 || x >= W || y < 0 || y >= H) {
+/* Ellipse test in Q12: < ONE is inside, centred on (cx, cy). */
+static int ellipse_f(int x, int y, int cx, int cy, int rx, int ry)
+{
+    int dx = x - cx;
+    int dy = y - cy;
+    int u2 = (dx * dx * ((ONE * ONE) / (rx * rx))) >> 12;
+    int v2 = (dy * dy * ((ONE * ONE) / (ry * ry))) >> 12;
+    return u2 + v2;
+}
+
+static void draw_headband(int cx, int cy, int rx, int ry, int sway)
+{
+    int orx = rx + 3, ory = ry + 3; /* outer edge of the band */
+    int irx = rx, iry = ry;         /* inner edge: the head's own curve */
+    for (int y = cy - ory - 1; y < cy - 2; y++) {
+        for (int x = cx - orx - 1; x <= cx + orx + 1; x++) {
+            int xx = x - sway;
+            if (ellipse_f(xx, y, cx, cy, orx, ory) >= ONE) {
                 continue;
             }
-            uint8_t c = (i == R[j] && j < 5) ? C_TEAL_D : C_TEAL;
+            if (ellipse_f(xx, y, cx, cy, irx, iry) < ONE) {
+                continue;
+            }
+            /* Light on the top edge, shade where the band meets the fur. */
+            uint8_t c = C_HP_M;
+            if (ellipse_f(xx, y - 2, cx, cy, orx, ory) >= ONE) {
+                c = C_HP_L;
+            } else if (ellipse_f(xx, y + 2, cx, cy, irx, iry) < ONE) {
+                c = C_HP_D;
+            }
             px(x, y, c);
-            s_mask[y * W + x] = 3;
+            if (x >= 0 && x < W && y >= 0 && y < H) {
+                s_mask[y * W + x] = 5;
+            }
+        }
+    }
+}
+
+static void draw_ear_cup(int ccx, int cy)
+{
+    /* Capsule profile: half width per row, 15 rows tall. */
+    static const int8_t HALF[15] = { 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 1 };
+    for (int j = 0; j < 15; j++) {
+        int y = cy - 7 + j;
+        if (y < 0 || y >= H) {
+            continue;
+        }
+        int half = HALF[j];
+        for (int i = -half; i <= half; i++) {
+            int x = ccx + i;
+            if (x < 0 || x >= W) {
+                continue;
+            }
+            /* Dark rim at the shell edge, a light seam down the middle
+               of the upper half, tan elsewhere. */
+            uint8_t c = C_HP_M;
+            if (i == -half || i == half || j == 0 || j == 14) {
+                c = C_HP_D;
+            } else if (i == 0 && j >= 2 && j <= 6) {
+                c = C_HP_L;
+            }
+            px(x, y, c);
+            s_mask[y * W + x] = 4;
+        }
+    }
+}
+
+static void draw_headphones(int cx, int cy, int rx, int ry, int sway)
+{
+    draw_headband(cx, cy, rx, ry, sway);
+    draw_ear_cup(cx - rx - 2, cy - 3);
+    draw_ear_cup(cx + rx + 2, cy - 3);
+}
+
+/* ---------------------------------------------------------------------------
+ * Feet: two oval feet planted at the base. Each is an 11x5 ellipse whose
+ * top rows merge into the body's shaded base and whose bottom rows step
+ * down to the deep base tone, so the plush stands on them instead of
+ * trailing off. They are mask parts (id 2, like the paws), so the outline
+ * pass inks around the exposed silhouette and closes the form along the
+ * bottom. Drawn after the body, before the outline pass.
+ * ------------------------------------------------------------------------- */
+
+static void draw_foot(int ccx, int fy)
+{
+    for (int j = -2; j <= 2; j++) {
+        int y = fy + j;
+        if (y < 0 || y >= H) {
+            continue;
+        }
+        for (int i = -5; i <= 5; i++) {
+            int x = ccx + i;
+            if (x < 0 || x >= W) {
+                continue;
+            }
+            if (ellipse_f(x, y, ccx, fy, 5, 3) >= ONE) {
+                continue;
+            }
+            /* Shade tone on the merge rows, deep tone on the sole rows. */
+            px(x, y, j >= 1 ? C_BODY_XD : C_BODY_D);
+            s_mask[y * W + x] = 2;
+        }
+    }
+}
+
+static void draw_feet(int cx, int cy, int ry, int sx)
+{
+    int fx = 8 * sx / 1000;
+    if (fx < 7) fx = 7;
+    int fy = cy + ry + 2; /* centre row: base + 2, soles land at base + 4 */
+    draw_foot(cx - fx - 1, fy);
+    draw_foot(cx + fx + 1, fy);
+}
+
+/* ---------------------------------------------------------------------------
+ * The face panel: a pale rounded rectangle on the front of the head, with
+ * a soft dithered edge. Not a mask part — the real panel has no ink edge.
+ * ------------------------------------------------------------------------- */
+
+static void draw_face_panel(int cx, int cy, int sx, int sy)
+{
+    int pcx = cx;
+    int pcy = cy - 1;
+    int prx = 11 * sx / 1000;
+    int pry = 8 * sy / 1000;
+    if (prx < 6) prx = 6;
+    if (pry < 5) pry = 5;
+    int kx = (ONE * ONE) / (prx * prx);
+    int ky = (ONE * ONE) / (pry * pry);
+    for (int y = pcy - pry - 1; y <= pcy + pry + 1; y++) {
+        if (y < 0 || y >= H) {
+            continue;
+        }
+        int dy = y - pcy;
+        int v2 = (dy * dy * ky) >> 12;
+        for (int x = pcx - prx - 1; x <= pcx + prx + 1; x++) {
+            if (x < 0 || x >= W) {
+                continue;
+            }
+            int dx = x - pcx;
+            int u2 = (dx * dx * kx) >> 12;
+            /* Superellipse n=4: a rounded rectangle, like the plush's. */
+            int f = ((u2 * u2) >> 12) + ((v2 * v2) >> 12);
+            if (f >= ONE) {
+                continue;
+            }
+            uint8_t c = C_FACE;
+            if (dy <= -pry / 2 && BAYER[y & 3][x & 3] < 9) {
+                c = C_BODY_L; /* soft light across the top */
+            } else if (dy >= pry - 2) {
+                c = C_BODY_M; /* gentle shade along the chin */
+            }
+            px(x, y, c);
         }
     }
 }
@@ -962,11 +1125,11 @@ void muse_pixel_render(const muse_pose_t *p)
     int eye_dx = 7 * sx / 1000;
 
     /* ---- shadow, back sparkles, rings --------------------------------- */
-    int sh_rx = 11 * sx / 1000;
-    for (int y = 53; y <= 59; y++) {
+    int sh_rx = 13 * sx / 1000; /* wide enough to sit under both feet */
+    for (int y = 54; y <= 60; y++) {
         for (int x = cx - sh_rx - 3; x <= cx + sh_rx + 3; x++) {
             int dx = x - cx;
-            int dy = y - 56;
+            int dy = y - 57;
             int f = (dx * dx * ONE) / (sh_rx * sh_rx) + (dy * dy * ONE) / 9;
             if (f < 2600 || (f < ONE && BAYER[y & 3][x & 3] < 9)) {
                 px(x, y, C_SHADOW);
@@ -1025,6 +1188,9 @@ void muse_pixel_render(const muse_pose_t *p)
 
     draw_body(cx, cy, rx, ry, aura);
 
+    /* ---- feet --------------------------------------------------------- */
+    draw_feet(cx, cy, ry, sx);
+
     /* ---- paws --------------------------------------------------------- */
     int paw_r = 2;
     int paw_y = cy + 4;
@@ -1082,7 +1248,7 @@ void muse_pixel_render(const muse_pose_t *p)
         draw_paw(prx, pry, paw_r);
     }
 
-    /* ---- cowlick ------------------------------------------------------ */
+    /* ---- headphones --------------------------------------------------- */
     int sway = osc_px(t * 0.75f, 1);
     if (mode == MUSE_MODE_SPEAKING) {
         sway += level > 0.5f ? 1 : 0;
@@ -1090,10 +1256,12 @@ void muse_pixel_render(const muse_pose_t *p)
     if (happy > 0.12f) {
         sway += osc_px(t * 2.4f, 1);
     }
-    int tuft_top = cy - ry - 6;
-    draw_cowlick(cx + 1, tuft_top, sway);
+    draw_headphones(cx, cy, rx, ry, sway);
 
     outline_pass();
+
+    /* ---- face panel ---------------------------------------------------- */
+    draw_face_panel(cx, cy, sx, sy);
 
     if (mode == MUSE_MODE_THINKING && happy <= 0.12f) {
         draw_paw_front(prx, pry, paw_r);
