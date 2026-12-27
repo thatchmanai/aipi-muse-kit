@@ -186,3 +186,7 @@ one-line notice saying so.
 `GUIDE.md` — the full process, end to end: AIPI setup first, backup,
 build, your avatar, flash, verify, and standing up your own update
 repo with `MANIFEST-TEMPLATE.json`.
+
+---
+
+*Built Dec 25–27, 2026, across three working sessions (setup, the Dec 26 build-and-flash arc, and the Dec 27 verification); active-time accounting wasn't kept for this topic.*
