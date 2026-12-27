@@ -54,7 +54,12 @@ it. Take it before the first custom flash, keep it private (it
 contains your token, voice key, and Wi-Fi password in readable
 form), and never share it. Store it outside any git repository —
 later steps have you cloning and pushing repos, and a backup
-committed to a public repo would publish those credentials.
+committed to a public repo would publish those credentials. Do
+this step yourself rather than through your Muse, and keep the
+backup file out of chat transcripts and shared logs. A size match
+alone doesn't prove the contents: for a backup you may one day
+stake the device on, read it twice and confirm both reads hash
+the same (SHA-256).
 
 ```sh
 # find the port first (see step (e) for how to identify it)
@@ -261,8 +266,9 @@ your-repo/
 └── THIRD-PARTY-NOTICES.md  (this kit's THIRD-PARTY-NOTICES.md — the full third-party license texts)
 ```
 
-Include the license and notices: a publicly served binary carries
-the same redistribution obligations as the source.
+Include the license and notices: distributing a compiled binary
+carries open-source notice obligations too. (A pointer, not legal
+advice — the texts are in `THIRD-PARTY-NOTICES.md`.)
 
 Publish it (for GitHub Pages: public repo, Pages serving from the
 branch root). Your manifest URL — the one from step (c) — is
@@ -308,9 +314,12 @@ from this kit — it is the format the code parses, verified against
 **Secure that account.** Anyone who gains control of your update
 repo or hosting account can publish firmware your device will
 install at its next check — with access to everything stored on
-it. Put 2FA on the account. If you don't want that exposure, leave
-the manifest URL at its placeholder (the firmware then never
-fetches) and update by USB instead.
+it. Put 2FA on the account, and don't delete or rename the
+account or repo while a device still points at its URL: a
+released name can be re-registered by someone else, and your
+device would trust what it serves. If you don't want that
+exposure, leave the manifest URL at its placeholder (the firmware
+then never fetches) and update by USB instead.
 
 Keep versions moving forward. The self-update check itself is a
 plain string comparison, but the OTA engine underneath also applies
@@ -348,13 +357,16 @@ serial terminal, 115200 baud):
 
 No restart is needed; changes take effect on the next reply. The
 voice key and the Muse SDK token sit in the device's NVS
-unencrypted (this firmware, like AIPI's stock build, does not use
-flash encryption), so physical USB access to the device is access
-to them.
+unencrypted (neither this firmware nor the stock 1.0.4 build it
+replaces uses flash encryption), so physical USB access to the
+device is access to them. Type the key yourself rather than
+pasting it into a chat for your Muse to relay.
 
 - **Gemini.** Set the URL to the generateContent endpoint
   (`https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent`)
-  with your Google AI Studio key and a Gemini voice name. The host
+  with your Google AI Studio key and a Gemini voice name. (The
+  configuration this kit was tested with: model
+  `gemini-3.8-flash-tts`, voice `Umbriel`.) The host
   name is matched exactly as written, lowercase — a URL that differs
   in case or scheme is treated as an OpenAI-shape endpoint instead.
   That fall-through matters: an `http://` Google URL sends your key
