@@ -74,6 +74,7 @@ extern "C" {
 #include "nvs.h"
 }
 #include "muse_chat_priv.h"
+#include "muse_tts_gemini.h"
 
 #include <xplat/noise/core/ClientSession.h>
 #include <xplat/noise/core/PsaCryptoBackend.h>
@@ -246,6 +247,13 @@ struct turn_t {
     resampler_t down;
     int kbps;
     int down_rate;
+    /* Gemini TTS: the reply's speech as PCM already resampled to MIC_RATE,
+     * played by decode() instead of the MP3 path. Owned by the turn: freed
+     * when playback finishes or the turn ends. */
+    int16_t *pcm;
+    size_t pcm_samples;
+    size_t pcm_off;          /* samples already handed to the voice task */
+    bool pcm_mode;
 };
 
 /* 10 KB, most of it the MP3 decoder: in PSRAM on boards that let static data go
@@ -961,6 +969,10 @@ static void turn_finish(void)
     s_turn.tts_msg = -1;
     s_turn.silent = false;
     s_turn.mp3_len = 0;
+    free(s_turn.pcm);
+    s_turn.pcm = nullptr;
+    s_turn.pcm_samples = s_turn.pcm_off = 0;
+    s_turn.pcm_mode = false;
 }
 
 static void turn_fail(const char *why)
@@ -1544,23 +1556,225 @@ static void step_tts_field(const char *key, const char *fallback, char *out, siz
     }
 }
 
-static bool step_tts_fetch(const char *text, uint8_t **out, size_t *out_len)
+/* ---- Speech: Gemini TTS (generativelanguage.googleapis.com) ----
+ *
+ * AIPI's setup page points owners with a Gemini key at Google's
+ * :generateContent endpoint, whose request and response shapes are nothing
+ * like the OpenAI one below (see muse_tts_gemini.h). The response is a JSON
+ * document that can run to megabytes of base64, so it is never buffered:
+ * the extractor in muse_tts_gemini.h decodes the PCM as the body streams
+ * past, the sink here resamples it to MIC_RATE as it arrives, and only the
+ * resampled speech is kept (in PSRAM, capped). Any failure falls back to
+ * showing the text, like every other TTS failure.
+ */
+
+#define GEMINI_TTS_RATE 24000   /* what Gemini returns unless the mimeType says otherwise */
+#define GEMINI_PCM_CAP (MIC_RATE * 2 * 90)   /* 90 s of resampled speech */
+
+struct gemini_sink_t {
+    const muse_gemini_rx_t *rx;   /* for the stream's sample rate */
+    resampler_t rs;
+    bool rs_ready;
+    int rate;
+    int16_t in[1024];             /* decoded samples waiting to resample */
+    size_t in_len;
+    int16_t out_stage[1024];
+    uint8_t carry;                /* a PCM16 byte waiting for its pair */
+    bool have_carry;
+    uint8_t *buf;                 /* resampled speech, PSRAM */
+    size_t len;                   /* bytes */
+    size_t cap;                   /* bytes allocated */
+    bool oom;
+    bool truncated;
+};
+
+static bool gemini_sink_grow(gemini_sink_t *s, size_t need)
 {
-    *out = nullptr;
-    *out_len = 0;
-    if (!muse_wifi_connected()) {
+    if (need <= s->cap) {
+        return true;
+    }
+    size_t cap = s->cap ? s->cap : 256 * 1024;
+    while (cap < need) {
+        cap *= 2;
+    }
+    if (cap > GEMINI_PCM_CAP) {
+        cap = GEMINI_PCM_CAP;
+    }
+    if (cap <= s->cap) {
         return false;
     }
-
-    char url[256], key[256], model[64], voice[64];
-    step_tts_field("tts_url", STEP_TTS_URL, url, sizeof(url));
-    step_tts_field("tts_key", STEP_TTS_KEY, key, sizeof(key));
-    step_tts_field("tts_model", STEP_TTS_MODEL, model, sizeof(model));
-    step_tts_field("tts_voice", STEP_TTS_VOICE, voice, sizeof(voice));
-    if (!url[0]) {
-        return false;   /* nothing configured: the text-only fallback keeps the reply */
+    uint8_t *buf = (uint8_t *)heap_caps_realloc(s->buf, cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) {
+        return false;
     }
+    s->buf = buf;
+    s->cap = cap;
+    return true;
+}
 
+static void gemini_sink_flush(gemini_sink_t *s)
+{
+    if (!s->in_len || s->oom) {
+        return;
+    }
+    size_t n = resample(&s->rs, s->in, s->in_len, s->out_stage);
+    s->in_len = 0;
+    if (!n) {
+        return;
+    }
+    if (!gemini_sink_grow(s, s->len + n * sizeof(int16_t))) {
+        if (s->cap >= GEMINI_PCM_CAP) {
+            s->truncated = true;   /* at the cap: keep what fits */
+            return;
+        }
+        s->oom = true;
+        return;
+    }
+    size_t room = (s->cap - s->len) / sizeof(int16_t);
+    if (n > room) {
+        n = room;
+        s->truncated = true;
+    }
+    memcpy(s->buf + s->len, s->out_stage, n * sizeof(int16_t));
+    s->len += n * sizeof(int16_t);
+}
+
+static void gemini_sink_pcm(void *ctx, const uint8_t *bytes, size_t len)
+{
+    gemini_sink_t *s = (gemini_sink_t *)ctx;
+    if (s->oom) {
+        return;
+    }
+    if (!s->rs_ready) {
+        s->rate = s->rx->rate ? s->rx->rate : GEMINI_TTS_RATE;
+        resampler_init(&s->rs, s->rate, MIC_RATE);
+        s->rs_ready = true;
+    }
+    for (size_t i = 0; i < len; i++) {
+        if (!s->have_carry) {
+            s->carry = bytes[i];
+            s->have_carry = true;
+            continue;
+        }
+        /* Gemini's L16 is little-endian, like the samples the voice task plays. */
+        s->in[s->in_len++] = (int16_t)(s->carry | ((uint16_t)bytes[i] << 8));
+        s->have_carry = false;
+        if (s->in_len == sizeof(s->in) / sizeof(s->in[0])) {
+            gemini_sink_flush(s);
+            if (s->oom) {
+                return;
+            }
+        }
+    }
+}
+
+static bool step_tts_fetch_gemini(const char *url, const char *key, const char *voice,
+                                  const char *text, uint8_t **out, size_t *out_len)
+{
+    char *json = muse_gemini_tts_body(text, voice);
+    if (!json) {
+        ESP_LOGW(TAG, "TTS: gemini request not built");
+        return false;
+    }
+    size_t jlen = strlen(json);
+
+    esp_http_client_config_t cfg = {};
+    cfg.url = url;
+    cfg.method = HTTP_METHOD_POST;
+    cfg.timeout_ms = STEP_TTS_TIMEOUT_MS;
+    cfg.buffer_size = 4096;
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
+    esp_http_client_handle_t client = esp_http_client_init(&cfg);
+    if (!client) {
+        free(json);
+        return false;
+    }
+    bool ok = false;
+    gemini_sink_t sink = {};
+    uint8_t *chunk = (uint8_t *)psram_alloc(8192);
+    do {
+        if (!chunk) {
+            ESP_LOGW(TAG, "TTS: no memory");
+            break;
+        }
+        /* The API key travels in its own header: as a Bearer token Google
+         * reads it as an OAuth credential and answers 401. */
+        esp_http_client_set_header(client, "x-goog-api-key", key);
+        esp_http_client_set_header(client, "Content-Type", "application/json");
+        if (esp_http_client_open(client, (int)jlen) != ESP_OK) {
+            ESP_LOGW(TAG, "TTS: connect failed");
+            break;
+        }
+        int w = esp_http_client_write(client, json, jlen);
+        if (w != (int)jlen) {
+            ESP_LOGW(TAG, "TTS: send failed (%d)", w);
+            esp_http_client_close(client);
+            break;
+        }
+        esp_http_client_fetch_headers(client);
+        int status = esp_http_client_get_status_code(client);
+        if (status != 200) {
+            char err[256];
+            int n = esp_http_client_read(client, err, sizeof(err) - 1);
+            if (n > 0) {
+                err[n] = '\0';
+                ESP_LOGW(TAG, "TTS: HTTP %d %s", status, err);
+            } else {
+                ESP_LOGW(TAG, "TTS: HTTP %d", status);
+            }
+            esp_http_client_close(client);
+            break;
+        }
+        muse_gemini_rx_t rx;
+        muse_gemini_rx_init(&rx);
+        sink.rx = &rx;
+        for (;;) {
+            int n = esp_http_client_read(client, (char *)chunk, 8192);
+            if (n <= 0) {
+                break;
+            }
+            muse_gemini_rx_feed(&rx, chunk, (size_t)n, gemini_sink_pcm, &sink);
+            if (rx.done || sink.oom) {
+                break;
+            }
+        }
+        esp_http_client_close(client);
+        gemini_sink_flush(&sink);
+        if (sink.oom) {
+            ESP_LOGW(TAG, "TTS: no memory for gemini speech");
+            break;
+        }
+        if (!rx.found) {
+            ESP_LOGW(TAG, "TTS: gemini reply had no audio data");
+            break;
+        }
+        if (!sink.len) {
+            ESP_LOGW(TAG, "TTS: gemini reply was empty");
+            break;
+        }
+        if (sink.truncated) {
+            ESP_LOGW(TAG, "TTS: gemini speech truncated at %u bytes", (unsigned)sink.len);
+        }
+        mark(M_TTS);
+        ESP_LOGI(TAG, "TTS: gemini %u bytes PCM at %d Hz -> %u samples at %d Hz (%.1f s)",
+                 (unsigned)rx.pcm_bytes, sink.rate, (unsigned)(sink.len / sizeof(int16_t)),
+                 MIC_RATE, (double)sink.len / sizeof(int16_t) / MIC_RATE);
+        *out = sink.buf;
+        *out_len = sink.len;
+        sink.buf = nullptr;
+        ok = true;
+    } while (false);
+    free(sink.buf);
+    free(chunk);
+    esp_http_client_cleanup(client);
+    free(json);
+    return ok;
+}
+
+static bool step_tts_fetch_openai(const char *url, const char *key, const char *model,
+                                  const char *voice, const char *text, uint8_t **out,
+                                  size_t *out_len)
+{
     cJSON *body = cJSON_CreateObject();
     cJSON_AddStringToObject(body, "model", model);
     cJSON_AddStringToObject(body, "input", text);
@@ -1649,6 +1863,37 @@ static bool step_tts_fetch(const char *text, uint8_t **out, size_t *out_len)
     return ok;
 }
 
+/* Fetch the reply's speech from the configured service. The OpenAI shape is
+ * the default; a Gemini endpoint (which is what AIPI's setup page configures
+ * for a Gemini key) gets its own shape and returns PCM already resampled to
+ * MIC_RATE instead of MP3 — *out_pcm says which the caller got. */
+static bool step_tts_fetch(const char *text, uint8_t **out, size_t *out_len, bool *out_pcm)
+{
+    *out = nullptr;
+    *out_len = 0;
+    *out_pcm = false;
+    if (!muse_wifi_connected()) {
+        return false;
+    }
+
+    char url[256], key[256], model[64], voice[64];
+    step_tts_field("tts_url", STEP_TTS_URL, url, sizeof(url));
+    step_tts_field("tts_key", STEP_TTS_KEY, key, sizeof(key));
+    step_tts_field("tts_model", STEP_TTS_MODEL, model, sizeof(model));
+    step_tts_field("tts_voice", STEP_TTS_VOICE, voice, sizeof(voice));
+    if (!url[0]) {
+        return false;   /* nothing configured: the text-only fallback keeps the reply */
+    }
+    if (strstr(url, "generativelanguage.googleapis.com")) {
+        if (!step_tts_fetch_gemini(url, key, voice, text, out, out_len)) {
+            return false;
+        }
+        *out_pcm = true;
+        return true;
+    }
+    return step_tts_fetch_openai(url, key, model, voice, text, out, out_len);
+}
+
 static void start_tts(void)
 {
     if (s_turn.tts_msg >= 0) {
@@ -1659,13 +1904,15 @@ static void start_tts(void)
         if (m.tts != TTS_QUEUED) {
             continue;
         }
-        /* Speak the reply: fetch its MP3 (above) before showing the message,
-         * then play it exactly like a streamed one. Any fetch failure falls
-         * back to reading-pace silence, so the reply always finishes. */
+        /* Speak the reply: fetch its audio (above) before showing the
+         * message, then play it exactly like a streamed one. Any fetch
+         * failure falls back to reading-pace silence, so the reply always
+         * finishes. */
         char *text = s_turn.texts ? s_turn.texts + (size_t)i * TEXT_MAX : nullptr;
         uint8_t *audio = nullptr;
         size_t audio_len = 0;
-        bool speech = text && text[0] && step_tts_fetch(text, &audio, &audio_len);
+        bool pcm = false;
+        bool speech = text && text[0] && step_tts_fetch(text, &audio, &audio_len, &pcm);
 
         m.pcm_start = s_turn.pcm_out;
         m.pcm_frames = 0;
@@ -1676,8 +1923,18 @@ static void start_tts(void)
         s_turn.mp3_ended = false;
         s_turn.kbps = 0;
         s_turn.down_rate = 0;
+        s_turn.pcm = nullptr;
+        s_turn.pcm_samples = s_turn.pcm_off = 0;
+        s_turn.pcm_mode = false;
         mp3dec_init(&s_turn.dec);
-        if (speech) {
+        if (speech && pcm) {
+            /* Gemini speech arrives as PCM, not MP3: decode() plays the
+             * buffer directly instead of feeding the MP3 decoder. */
+            s_turn.pcm = (int16_t *)audio;
+            s_turn.pcm_samples = audio_len / sizeof(int16_t);
+            s_turn.pcm_mode = true;
+            ESP_LOGI(TAG, "speaking message %s (%u chars)", m.id, (unsigned)m.len);
+        } else if (speech) {
             tts_data(audio, audio_len);
             s_turn.mp3_ended = true;
             free(audio);
@@ -1743,6 +2000,37 @@ static void decode(void)
     }
     if (s_turn.silent) {
         pace_silently();
+        return;
+    }
+    if (s_turn.pcm_mode) {
+        /* Gemini speech is already PCM at MIC_RATE: hand it to the voice
+         * task as the reply buffer drains, no decoder involved. */
+        msg_t &m = s_turn.msgs[s_turn.tts_msg];
+        while (s_turn.pcm_off < s_turn.pcm_samples) {
+            size_t chunk = s_turn.pcm_samples - s_turn.pcm_off;
+            if (chunk > 1024) {
+                chunk = 1024;
+            }
+            if (xStreamBufferSpacesAvailable(s_out) < chunk * sizeof(int16_t)) {
+                break;
+            }
+            if (s_turn.gen == s_gen.load()) {
+                mark(M_AUDIO);
+                xStreamBufferSend(s_out, s_turn.pcm + s_turn.pcm_off,
+                                  chunk * sizeof(int16_t), 0);
+            }
+            s_turn.pcm_off += chunk;
+            s_turn.pcm_out += chunk;
+        }
+        if (s_turn.pcm_off >= s_turn.pcm_samples) {
+            m.pcm_frames = s_turn.pcm_out - m.pcm_start;
+            m.tts = TTS_FINISHED;
+            s_turn.tts_msg = -1;
+            free(s_turn.pcm);
+            s_turn.pcm = nullptr;
+            s_turn.pcm_samples = s_turn.pcm_off = 0;
+            s_turn.pcm_mode = false;
+        }
         return;
     }
     /*
